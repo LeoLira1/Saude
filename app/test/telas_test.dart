@@ -155,6 +155,35 @@ void main() {
     expect(find.text('Peso'), findsOneWidget);
   });
 
+  testWidgets('histórico: rótulos de data sem repetir nem colidir em todos os períodos', (t) async {
+    await render(t, 'historico_rotulos', 'Histórico', (a) {
+      // Medições antigas (2x por semana, ~2 anos) para "1 ano" e "Tudo" terem eixo longo.
+      final hoje = DateTime.now();
+      for (var i = 50; i < 730; i += 3) {
+        final d = DateTime(hoje.year, hoje.month, hoje.day, 21, 40).subtract(Duration(days: i));
+        a.arm.adicionarMedicao(Medicao(medidoEm: formatarDataHora(d), peso: 86 - i * 0.002, gorduraPct: 22 + (i % 7) * 0.1));
+      }
+      return TelaHistorico(app: a);
+    }, altura: 2400);
+    final dataRe = RegExp(r'^\d{2}/\d{2}$');
+    for (final periodo in ['7d', '30d', '90d', '1 ano', 'Tudo']) {
+      await t.tap(find.text(periodo));
+      await t.pump(const Duration(milliseconds: 600));
+      for (final titulo in ['Peso', 'Gordura', 'Passos', 'Sono']) {
+        final cartao = find.ancestor(of: find.text(titulo), matching: find.byType(Card));
+        final rotulos = find.descendant(of: cartao, matching: find.byWidgetPredicate((w) => w is Text && dataRe.hasMatch(w.data ?? '')));
+        final textos = [for (final e in rotulos.evaluate()) (e.widget as Text).data!];
+        expect(textos, isNotEmpty, reason: '$periodo/$titulo sem rótulo de data');
+        expect(textos.toSet().length, textos.length, reason: '$periodo/$titulo repetiu data: $textos');
+        final caixas = [for (final e in rotulos.evaluate()) t.getRect(find.byElementPredicate((x) => x == e))]
+          ..sort((a, b) => a.left.compareTo(b.left));
+        for (var i = 1; i < caixas.length; i++) {
+          expect(caixas[i].left - caixas[i - 1].right, greaterThanOrEqualTo(6), reason: '$periodo/$titulo rótulos colidindo: $textos');
+        }
+      }
+    }
+  });
+
   testWidgets('ajustes', (t) async {
     await render(t, 'ajustes', 'Ajustes', (a) => TelaAjustes(app: a), altura: 2400);
     expect(find.text('Salvar perfil'), findsOneWidget);
