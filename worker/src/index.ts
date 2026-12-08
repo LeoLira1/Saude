@@ -53,6 +53,23 @@ import {
 	todosAlimentos,
 	totalDoDia,
 } from "./refeicoes.ts";
+import {
+	agruparPorDia,
+	desmarcarTreino,
+	GRUPOS,
+	gravarMetaTreinos,
+	gruposDoDia,
+	lerMetaTreinos,
+	lerTreinos,
+	marcarTreino,
+	META_TREINOS_MAX,
+	META_TREINOS_MIN,
+	NOMES_GRUPO,
+	normalizarGrupo,
+	resumoTreinos,
+	semanasDoPeriodo,
+	validarDataTreino,
+} from "./treinos.ts";
 import type { Props } from "./utils.ts";
 import { ErroValidacao, normalizarDataHora, validarMedicao } from "./validar.ts";
 
@@ -894,12 +911,145 @@ function createServer() {
 		},
 	);
 
+	// ── Treinos ────────────────────────────────────────────────────────────
+
+	const GRUPO_TREINO = z
+		.string()
+		.max(40)
+		.describe('Grupo: "costas" (costas + bíceps), "peito" (peito + tríceps + ombros) ou "inferiores". Aceita "bíceps", "tríceps", "ombros", "perna".');
+	const DATA_TREINO = z.string().max(10).optional().describe('"AAAA-MM-DD" (Brasília). Padrão: hoje. Data futura é recusada.');
+
+	server.registerTool(
+		"registrar_treino",
+		{
+			description:
+				"Marca um ou mais grupos treinados num dia (hoje ou um dia anterior; data futura é recusada). " +
+				"Grupos: costas (costas + bíceps), peito (peito + tríceps + ombros) e inferiores. Mais de um grupo no mesmo dia é normal. " +
+				"Marcar um grupo já marcado não duplica. Devolve os grupos do dia e o resumo: dias treinados na semana (segunda a domingo) x meta " +
+				"e há quantos dias foi o último treino de cada grupo.",
+			inputSchema: z.object({
+				grupos: z.array(GRUPO_TREINO).min(1).max(3).describe("Um ou mais grupos."),
+				data: DATA_TREINO,
+			}),
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+		},
+		async ({ grupos, data }) => {
+			try {
+				const hoje = hojeBRT();
+				const dia = validarDataTreino(data ?? hoje, hoje);
+				const gs = [...new Set(grupos.map(normalizarGrupo))];
+				const db = await abrir(env);
+				const marcados: string[] = [];
+				const ja: string[] = [];
+				for (const g of gs) ((await marcarTreino(db, dia, g)) ? marcados : ja).push(g);
+				return json({
+					gravado: true,
+					data: dia,
+					marcados,
+					ja_estavam_marcados: ja.length ? ja : undefined,
+					grupos_do_dia: (await gruposDoDia(db, dia)).grupos,
+					resumo: await resumoTreinos(db, hoje),
+				});
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"apagar_treino",
+		{
+			description:
+				"Desmarca um grupo treinado num dia (corrige um registro errado). Os outros grupos do mesmo dia continuam. " +
+				"Devolve os grupos que ficaram no dia e o resumo atualizado.",
+			inputSchema: z.object({
+				data: z.string().max(10).describe('"AAAA-MM-DD" (Brasília).'),
+				grupo: GRUPO_TREINO,
+			}),
+			annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+		},
+		async ({ data, grupo }) => {
+			try {
+				const hoje = hojeBRT();
+				const dia = validarDataTreino(data, hoje);
+				const g = normalizarGrupo(grupo);
+				const db = await abrir(env);
+				const apagado = await desmarcarTreino(db, dia, g);
+				return json({
+					apagado,
+					motivo: apagado ? undefined : `${NOMES_GRUPO[g]} não estava marcado em ${dia}.`,
+					data: dia,
+					grupo: g,
+					grupos_do_dia: (await gruposDoDia(db, dia)).grupos,
+					resumo: await resumoTreinos(db, hoje),
+				});
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"ver_treinos",
+		{
+			description:
+				"Treinos do período: os dias treinados com os grupos (mais recentes primeiro), quantas vezes cada grupo foi treinado, " +
+				"os dias treinados por semana (segunda a domingo) x meta, e o resumo de hoje (semana atual x meta e há quantos dias foi o " +
+				"último treino de cada grupo). Grupos: costas (costas + bíceps), peito (peito + tríceps + ombros), inferiores. Só leitura.",
+			inputSchema: z.object({ periodo: PERIODO }),
+			annotations: { readOnlyHint: true, openWorldHint: false },
+		},
+		async ({ periodo }) => {
+			try {
+				const p = lerPeriodo(periodo ?? "30d");
+				const hoje = hojeBRT();
+				const db = await abrir(env);
+				const [regs, meta, resumo] = await Promise.all([lerTreinos(db, p.inicio, p.fim), lerMetaTreinos(db), resumoTreinos(db, hoje)]);
+				const dias = agruparPorDia(regs);
+				const datas = dias.map((d) => d.data);
+				return json({
+					periodo: p,
+					meta_dias_por_semana: meta,
+					dias_treinados: dias.length,
+					vezes_por_grupo: Object.fromEntries(GRUPOS.map((g) => [g, regs.filter((r) => r.grupo === g).length])),
+					semanas: semanasDoPeriodo(datas, p.inicio, p.fim, meta).reverse(),
+					dias: [...dias].reverse(),
+					resumo_hoje: resumo,
+				});
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"definir_meta_treinos",
+		{
+			description:
+				`Define a meta de dias treinados por semana (segunda a domingo), inteiro de ${META_TREINOS_MIN} a ${META_TREINOS_MAX}. ` +
+				"Sem meta definida, vale 4. Dia com mais de um grupo conta como 1 treino.",
+			inputSchema: z.object({
+				dias: z.number().int().min(META_TREINOS_MIN).max(META_TREINOS_MAX).describe("Dias por semana, ex.: 4."),
+			}),
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+		},
+		async ({ dias }) => {
+			try {
+				const db = await abrir(env);
+				const r = await gravarMetaTreinos(db, dias);
+				return json({ gravado: true, meta: r.atual, meta_anterior: r.anterior, resumo: await resumoTreinos(db, hojeBRT()) });
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
 	server.registerTool(
 		"resumo_hoje",
 		{
 			description:
 				"Painel rápido: última medição da balança (com variação vs. a anterior e vs. ~30 dias atrás), a atividade de hoje e de ontem " +
-					"e a água ingerida hoje (total, meta e quanto falta, se houver meta). Só leitura.",
+					"a água ingerida hoje (total, meta e quanto falta, se houver meta) e os treinos (grupos de hoje, semana x meta, dias desde o último de cada grupo). Só leitura.",
 			inputSchema: z.object({}),
 			annotations: { readOnlyHint: true, openWorldHint: false },
 		},
@@ -944,6 +1094,7 @@ function createServer() {
 					hoje: fmt(dia(hoje)) ?? null,
 					ontem: fmt(dia(somarDias(hoje, -1))) ?? null,
 					agua_hoje: await aguaDoDia(db, hoje),
+					treinos: await resumoTreinos(db, hoje),
 				});
 			} catch (e) {
 				return falha(e);

@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'data/background.dart';
+import 'saude/agregador.dart';
 import 'ui/estado_app.dart';
 import 'ui/tela_ajustes.dart';
 import 'ui/tela_historico.dart';
 import 'ui/tela_inicio.dart';
+import 'ui/tela_treinos.dart';
 import 'ui/tema.dart';
 
 void main() {
@@ -37,6 +39,8 @@ class Casca extends StatefulWidget {
 class _CascaState extends State<Casca> with WidgetsBindingObserver {
   final app = EstadoApp();
   int _aba = 0;
+  static const _abaTreinos = 2;
+  static const _abaAjustes = 3;
   bool _carregou = false;
 
   @override
@@ -50,7 +54,7 @@ class _CascaState extends State<Casca> with WidgetsBindingObserver {
     await app.iniciar();
     if (!mounted) return;
     setState(() => _carregou = true);
-    if (!app.arm.configurado) setState(() => _aba = 2);
+    if (!app.arm.configurado) setState(() => _aba = _abaAjustes);
     // Primeira abertura: explica e pede Bluetooth/Localização.
     if (!app.permissaoBluetooth) {
       await _explicarBluetooth();
@@ -102,23 +106,29 @@ class _CascaState extends State<Casca> with WidgetsBindingObserver {
     if (!_carregou) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    final titulos = ['Saúde', 'Histórico', 'Ajustes'];
+    final titulos = ['Saúde', 'Histórico', 'Treinos', 'Ajustes'];
     return Scaffold(
       appBar: AppBar(title: Text(titulos[_aba])),
       body: SafeArea(
         top: false,
         child: IndexedStack(index: _aba, children: [
-          TelaInicio(app: app, irParaAjustes: () => setState(() => _aba = 2)),
+          TelaInicio(app: app, irParaAjustes: () => setState(() => _aba = _abaAjustes)),
           TelaHistorico(app: app),
+          TelaTreinos(app: app, irParaAjustes: () => setState(() => _aba = _abaAjustes)),
           TelaAjustes(app: app),
         ]),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _aba,
-        onDestinationSelected: (i) => setState(() => _aba = i),
+        onDestinationSelected: (i) {
+          setState(() => _aba = i);
+          // Ao abrir a aba Treinos: busca de novo o mês de hoje (pode ter registro feito pelo Claude).
+          if (i == _abaTreinos) app.carregarMesTreinos(dataBrasilia(DateTime.now()).substring(0, 7), forcar: true);
+        },
         destinations: const [
           NavigationDestination(icon: Icon(Icons.monitor_weight_outlined), selectedIcon: Icon(Icons.monitor_weight), label: 'Início'),
           NavigationDestination(icon: Icon(Icons.show_chart), label: 'Histórico'),
+          NavigationDestination(icon: Icon(Icons.fitness_center_outlined), selectedIcon: Icon(Icons.fitness_center), label: 'Treinos'),
           NavigationDestination(icon: Icon(Icons.tune), label: 'Ajustes'),
         ],
       ),

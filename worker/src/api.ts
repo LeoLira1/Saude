@@ -3,6 +3,7 @@ import { abrir, inserirMedicoes, lerAtividade, lerMedicoes, upsertAtividade } fr
 import { hojeBRT } from "./analise.ts";
 import { aguaDoDia } from "./agua.ts";
 import { pratoDoDia } from "./refeicoes.ts";
+import { agruparPorDia, desmarcarTreino, gruposDoDia, lerTreinos, marcarTreino, normalizarGrupo, resumoTreinos, validarDataTreino } from "./treinos.ts";
 import { chaveConfere, ErroValidacao, lista, validarAtividade, validarMedicao } from "./validar.ts";
 
 const MAX_ITENS = 500;
@@ -77,6 +78,30 @@ api.get("/prato", chaveApp, async (c) => {
 	const db = await abrir(c.env);
 	const [prato, agua] = await Promise.all([pratoDoDia(db, data), aguaDoDia(db, data)]);
 	return c.json({ ...prato, agua_ml: agua.total_ml, meta_agua_ml: agua.meta_ml ?? null });
+});
+
+/** Tela Treinos: dias treinados do mês (com os grupos) e o resumo de hoje (semana x meta, dias desde o último de cada grupo). */
+api.get("/treinos", chaveApp, async (c) => {
+	const hoje = hojeBRT();
+	const mes = c.req.query("mes") ?? hoje.slice(0, 7);
+	if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) throw new ErroValidacao("mes deve ser AAAA-MM");
+	const db = await abrir(c.env);
+	const [regs, resumo] = await Promise.all([lerTreinos(db, `${mes}-01`, `${mes}-31`), resumoTreinos(db, hoje)]);
+	return c.json({ mes, dias: agruparPorDia(regs), resumo });
+});
+
+/** Marca (feito = true) ou desmarca (feito = false) um grupo num dia. Recusa data futura. */
+api.post("/treinos", chaveApp, async (c) => {
+	const b = (await corpo(c)) as Record<string, unknown> | null;
+	if (!b || typeof b !== "object") throw new ErroValidacao("corpo precisa ser um objeto JSON");
+	if (typeof b.feito !== "boolean") throw new ErroValidacao("feito deve ser true (marcar) ou false (desmarcar)");
+	const hoje = hojeBRT();
+	const data = validarDataTreino(b.data, hoje);
+	const grupo = normalizarGrupo(b.grupo);
+	const db = await abrir(c.env);
+	const alterado = b.feito ? await marcarTreino(db, data, grupo) : await desmarcarTreino(db, data, grupo);
+	const [dia, resumo] = await Promise.all([gruposDoDia(db, data), resumoTreinos(db, hoje)]);
+	return c.json({ ok: true, alterado, dia, resumo });
 });
 
 api.get("/ping", chaveApp, (c) => c.json({ ok: true, hoje: hojeBRT() }));

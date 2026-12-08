@@ -81,6 +81,13 @@ export const DDL = [
 		valor TEXT NOT NULL,
 		atualizado_em TEXT NOT NULL DEFAULT (datetime('now', '-3 hours'))
 	)`,
+	// Treinos: um grupo muscular treinado num dia (AAAA-MM-DD, Brasília). A chave impede duplicar.
+	`CREATE TABLE IF NOT EXISTS treinos (
+		data TEXT NOT NULL,
+		grupo TEXT NOT NULL CHECK (grupo IN ('costas', 'peito', 'inferiores')),
+		criado_em TEXT NOT NULL DEFAULT (datetime('now', '-3 hours')),
+		PRIMARY KEY (data, grupo)
+	)`,
 ];
 
 export const COLUNAS_MEDICAO = [
