@@ -50,10 +50,10 @@ Mi Band ──▶ Mi Fitness ──▶ Health Connect ──▶ App          ▲
 ## Publicação
 
 - **APK:** cada push em `app/` (qualquer branch) roda `.github/workflows/app.yml`, que testa e gera o APK; só na
-  **main** ele é publicado em [Releases → app-latest](../../releases/tag/app-latest) (`Saude.apk`). Nas outras
+  **branch padrão** do repositório ele é publicado em [Releases → app-latest](../../releases/tag/app-latest) (`Saude.apk`). Nas outras
   branches o APK fica só nos artefatos do Actions.
 - **Worker:** cada push em `worker/` (qualquer branch) roda `.github/workflows/worker.yml`, que testa; só na
-  **main** ele faz o deploy com wrangler e envia os secrets do GitHub para o Worker.
+  **branch padrão** do repositório ele faz o deploy com wrangler e envia os secrets do GitHub para o Worker.
 
 ### Secrets do GitHub (Settings → Secrets and variables → Actions)
 
