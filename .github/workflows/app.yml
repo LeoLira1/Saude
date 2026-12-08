@@ -1,4 +1,4 @@
-# Gera o APK do app e publica em Releases (link fixo: .../releases/download/app-latest/Saude.apk).
+# Testa e gera o APK em push de qualquer branch; publica em Releases (link fixo: .../releases/download/app-latest/Saude.apk) só a partir da main.
 name: App Android (APK)
 
 on:
@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: app-apk
+  group: app-apk-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -67,7 +67,9 @@ jobs:
           name: Saude-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
 
+      # Só a main republica o app-latest; nas outras branches o APK fica só no Actions.
       - name: Publicar em Releases
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

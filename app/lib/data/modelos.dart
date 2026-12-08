@@ -219,3 +219,116 @@ class PratoDia {
 /// Gasto estimado do dia = metabolismo basal (última pesagem) + calorias ativas da pulseira.
 /// Sem basal não há estimativa; sem pulseira conta só o basal.
 double? gastoEstimado({double? basal, double? ativas}) => basal == null ? null : basal + (ativas ?? 0);
+
+// ── Treinos ──────────────────────────────────────────────────────────────────
+
+/// Grupos do treino. [chave] é o valor gravado no servidor.
+enum GrupoTreino {
+  costas('costas', 'Costas', 'bíceps'),
+  peito('peito', 'Peito', 'tríceps e ombros'),
+  inferiores('inferiores', 'Inferiores', 'pernas e glúteos');
+
+  const GrupoTreino(this.chave, this.nome, this.inclui);
+  final String chave;
+  final String nome;
+  final String inclui;
+
+  static GrupoTreino? daChave(Object? c) {
+    for (final g in values) {
+      if (g.chave == c) return g;
+    }
+    return null;
+  }
+}
+
+List<GrupoTreino> _grupos(Object? l) =>
+    ((l as List?) ?? const []).map(GrupoTreino.daChave).whereType<GrupoTreino>().toSet().toList()..sort((a, b) => a.index - b.index);
+
+/// Resumo de hoje: dias treinados na semana (segunda a domingo) x meta e dias desde o último treino de cada grupo.
+class ResumoTreinos {
+  const ResumoTreinos({
+    required this.hoje,
+    required this.diasSemana,
+    required this.meta,
+    this.treinouHoje = const [],
+    this.ultimo = const {},
+    this.diasDesde = const {},
+  });
+
+  final String hoje;
+  final int diasSemana;
+  final int meta;
+  final List<GrupoTreino> treinouHoje;
+  final Map<GrupoTreino, String?> ultimo;
+  final Map<GrupoTreino, int?> diasDesde;
+
+  bool get metaBatida => diasSemana >= meta;
+
+  factory ResumoTreinos.fromJson(Map<String, dynamic> j) {
+    final semana = Map<String, dynamic>.from((j['semana'] as Map?) ?? const {});
+    final por = Map<String, dynamic>.from((j['por_grupo'] as Map?) ?? const {});
+    final ultimo = <GrupoTreino, String?>{};
+    final desde = <GrupoTreino, int?>{};
+    for (final g in GrupoTreino.values) {
+      final x = por[g.chave] as Map?;
+      ultimo[g] = x?['ultimo'] as String?;
+      desde[g] = (x?['dias_desde'] as num?)?.round();
+    }
+    return ResumoTreinos(
+      hoje: '${j['hoje']}',
+      diasSemana: (semana['dias_treinados'] as num?)?.round() ?? 0,
+      meta: (semana['meta'] as num?)?.round() ?? 4,
+      treinouHoje: _grupos(j['treinou_hoje']),
+      ultimo: ultimo,
+      diasDesde: desde,
+    );
+  }
+}
+
+/// GET /treinos?mes=AAAA-MM: grupos de cada dia treinado do mês + resumo de hoje.
+class TreinosMes {
+  const TreinosMes({required this.mes, required this.dias, required this.resumo});
+  final String mes; // AAAA-MM
+  final Map<String, List<GrupoTreino>> dias; // AAAA-MM-DD → grupos (só dias treinados)
+  final ResumoTreinos resumo;
+
+  factory TreinosMes.fromJson(Map<String, dynamic> j) => TreinosMes(
+        mes: '${j['mes']}',
+        dias: {
+          for (final d in (j['dias'] as List?) ?? const [])
+            '${(d as Map)['data']}': _grupos(d['grupos']),
+        }..removeWhere((_, g) => g.isEmpty),
+        resumo: ResumoTreinos.fromJson(Map<String, dynamic>.from((j['resumo'] as Map?) ?? const {})),
+      );
+}
+
+/// POST /treinos: grupos que ficaram no dia + resumo atualizado.
+class RespostaTreino {
+  const RespostaTreino({required this.data, required this.grupos, required this.resumo});
+  final String data;
+  final List<GrupoTreino> grupos;
+  final ResumoTreinos resumo;
+
+  factory RespostaTreino.fromJson(Map<String, dynamic> j) {
+    final dia = Map<String, dynamic>.from((j['dia'] as Map?) ?? const {});
+    return RespostaTreino(
+      data: '${dia['data']}',
+      grupos: _grupos(dia['grupos']),
+      resumo: ResumoTreinos.fromJson(Map<String, dynamic>.from((j['resumo'] as Map?) ?? const {})),
+    );
+  }
+}
+
+/// "AAAA-MM-DD" + n dias (calendário puro, sem fuso).
+String somarDiasData(String data, int n) {
+  final p = data.split('-').map(int.parse).toList();
+  final d = DateTime.utc(p[0], p[1], p[2] + n);
+  return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+}
+
+/// "AAAA-MM" + n meses.
+String somarMeses(String mes, int n) {
+  final p = mes.split('-').map(int.parse).toList();
+  final d = DateTime.utc(p[0], p[1] + n);
+  return '${d.year}-${d.month.toString().padLeft(2, '0')}';
+}

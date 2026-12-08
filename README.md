@@ -40,12 +40,20 @@ Mi Band ──▶ Mi Fitness ──▶ Health Connect ──▶ App          ▲
   metabolismo basal da última pesagem + calorias ativas da pulseira de hoje; saldo = ingerido − gasto (verde no
   déficit, laranja no superávit). Atualiza ao abrir o app e ao puxar a tela para baixo.
 
+- **Treinos:** aba Treinos do app. Três grupos: **Costas** (+ bíceps), **Peito** (+ tríceps e ombros) e
+  **Inferiores**. Um toque marca, outro desmarca; dá para marcar mais de um grupo no mesmo dia e voltar a dias
+  anteriores (setas ou tocando no dia do calendário; data futura é recusada). O calendário do mês mostra uma
+  bolinha colorida por grupo treinado. O resumo mostra os dias treinados na semana (segunda a domingo; dia com 2
+  grupos conta 1) x meta (padrão 4) e há quantos dias foi o último treino de cada grupo. Fica só no servidor
+  (`GET/POST /treinos`, tabela `treinos`), então o que você marca no app e o que registra pelo Claude é o mesmo.
+
 ## Publicação
 
-- **APK:** cada push em `app/` roda `.github/workflows/app.yml`, que testa, gera o APK e publica em
-  [Releases → app-latest](../../releases/tag/app-latest) (`Saude.apk`).
-- **Worker:** cada push em `worker/` roda `.github/workflows/worker.yml`, que testa, faz o deploy com
-  wrangler e envia os secrets do GitHub para o Worker.
+- **APK:** cada push em `app/` (qualquer branch) roda `.github/workflows/app.yml`, que testa e gera o APK; só na
+  **main** ele é publicado em [Releases → app-latest](../../releases/tag/app-latest) (`Saude.apk`). Nas outras
+  branches o APK fica só nos artefatos do Actions.
+- **Worker:** cada push em `worker/` (qualquer branch) roda `.github/workflows/worker.yml`, que testa; só na
+  **main** ele faz o deploy com wrangler e envia os secrets do GitHub para o Worker.
 
 ### Secrets do GitHub (Settings → Secrets and variables → Actions)
 
@@ -64,10 +72,16 @@ O token do Turso fica só no Worker; o app nunca o vê.
 ## Ferramentas MCP
 
 `ver_medicoes`, `ver_evolucao`, `resumo_periodo`, `comparar_datas`, `ver_atividade`, `ver_sono`,
-`correlacionar`, `registrar_medicao_manual`, `apagar_medicao`, `limpar_reenvios` e `resumo_hoje`.
+`correlacionar`, `registrar_medicao_manual`, `apagar_medicao`, `limpar_reenvios` e `resumo_hoje`
+(com água e treinos do dia).
 
 Água ingerida: `registrar_agua`, `ver_agua`, `apagar_agua` e `definir_meta_agua` (tabelas `agua` e `config`;
 aparece também em `resumo_hoje` e em `ver_refeicoes`, à parte da comida e do `agua_pct` da balança).
+
+Treinos: `registrar_treino` (um ou mais grupos; data padrão hoje, recusa data futura), `apagar_treino`
+(desmarca um grupo de um dia), `ver_treinos` (dias e grupos do período, semanas x meta, dias desde o último de cada
+grupo) e `definir_meta_treinos` (dias por semana, 1 a 7; padrão 4). Tabela `treinos` (chave `data` + `grupo`) e
+meta em `config` (`meta_treinos_semana`). O resumo dos treinos também aparece em `resumo_hoje`.
 
 Refeições: `buscar_alimento`, `cadastrar_alimento`, `registrar_refeicao`, `ver_refeicoes` e `apagar_refeicao`.
 A tabela `alimentos` vem com a **TACO 4ª edição** (NEPA/Unicamp, 597 alimentos, valores por 100 g, nomes como na

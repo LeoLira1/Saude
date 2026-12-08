@@ -54,4 +54,76 @@ void main() {
     expect(gastoEstimado(basal: 1700), 1700);
     expect(gastoEstimado(ativas: 450), isNull);
   });
+
+  const jsonResumo = {
+    'hoje': '2026-12-08',
+    'treinou_hoje': ['inferiores'],
+    'semana': {'inicio': '2026-12-07', 'fim': '2026-12-13', 'dias_treinados': 2, 'meta': 4, 'meta_batida': false, 'faltam': 2},
+    'por_grupo': {
+      'costas': {'nome': 'Costas + bíceps', 'ultimo': '2026-12-07', 'dias_desde': 1},
+      'peito': {'nome': 'Peito + tríceps + ombros', 'ultimo': null, 'dias_desde': null},
+      'inferiores': {'nome': 'Inferiores', 'ultimo': '2026-12-08', 'dias_desde': 0},
+    },
+  };
+
+  test('GET /treinos vira TreinosMes (grupos em ordem fixa, desconhecido ignorado)', () async {
+    late http.Request pedido;
+    final api = ApiSaude('https://x.dev', 'k', cliente: MockClient((r) async {
+      pedido = r;
+      return http.Response(
+          jsonEncode({
+            'mes': '2026-12',
+            'dias': [
+              {'data': '2026-12-07', 'grupos': ['peito', 'costas']},
+              {'data': '2026-12-08', 'grupos': ['inferiores', 'abdomen']},
+            ],
+            'resumo': jsonResumo,
+          }),
+          200);
+    }));
+    final t = await api.baixarTreinos('2026-12');
+    expect(pedido.url.toString(), 'https://x.dev/treinos?mes=2026-12');
+    expect(t.dias['2026-12-07'], [GrupoTreino.costas, GrupoTreino.peito]);
+    expect(t.dias['2026-12-08'], [GrupoTreino.inferiores]);
+    expect(t.resumo.diasSemana, 2);
+    expect(t.resumo.meta, 4);
+    expect(t.resumo.metaBatida, isFalse);
+    expect(t.resumo.treinouHoje, [GrupoTreino.inferiores]);
+    expect(t.resumo.diasDesde[GrupoTreino.costas], 1);
+    expect(t.resumo.diasDesde[GrupoTreino.peito], isNull);
+  });
+
+  test('POST /treinos manda data, grupo e feito', () async {
+    late http.Request pedido;
+    final api = ApiSaude('https://x.dev', 'k', cliente: MockClient((r) async {
+      pedido = r;
+      return http.Response(
+          jsonEncode({
+            'ok': true,
+            'alterado': true,
+            'dia': {'data': '2026-12-05', 'grupos': ['costas']},
+            'resumo': jsonResumo,
+          }),
+          200);
+    }));
+    final r = await api.marcarTreino('2026-12-05', GrupoTreino.costas, true);
+    expect(pedido.method, 'POST');
+    expect(pedido.url.path, '/treinos');
+    expect(jsonDecode(pedido.body), {'data': '2026-12-05', 'grupo': 'costas', 'feito': true});
+    expect(r.data, '2026-12-05');
+    expect(r.grupos, [GrupoTreino.costas]);
+  });
+
+  test('data futura recusada vira ErroApi', () async {
+    final api = ApiSaude('https://x.dev', 'k',
+        cliente: MockClient((_) async => http.Response('{"erro":"Não dá para registrar treino em data futura"}', 400)));
+    expect(() => api.marcarTreino('2099-01-01', GrupoTreino.peito, true), throwsA(isA<ErroApi>()));
+  });
+
+  test('somar dias e meses no calendário', () {
+    expect(somarDiasData('2026-12-31', 1), '2027-01-01');
+    expect(somarDiasData('2026-03-01', -1), '2026-02-28');
+    expect(somarMeses('2026-12', 1), '2027-01');
+    expect(somarMeses('2026-01', -1), '2025-12');
+  });
 }

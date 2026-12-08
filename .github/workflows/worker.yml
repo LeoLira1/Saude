@@ -1,4 +1,4 @@
-# Testa e publica o Worker "saude" (API do app + MCP) na Cloudflare.
+# Testa o Worker "saude" (API do app + MCP) em push de qualquer branch; publica na Cloudflare só a partir da main.
 # Os secrets do GitHub (Settings → Secrets and variables → Actions) são enviados para o Worker a cada deploy.
 name: Worker Cloudflare
 
@@ -10,7 +10,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: worker-deploy
+  # Deploy (main) nunca é cancelado; testes de outras branches ficam em fila própria.
+  group: worker-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -37,6 +38,7 @@ jobs:
 
       - name: Conferir secrets
         id: conf
+        if: github.ref == 'refs/heads/main'
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}

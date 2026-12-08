@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -33,6 +34,22 @@ class EstadoApp extends ChangeNotifier {
   /// Refeições e água de hoje (card "Hoje no prato"). Fica só na memória; recarrega ao abrir e ao puxar a tela.
   PratoDia? prato;
   bool carregandoPrato = false;
+
+  /// Treinos (tela Treinos). Ficam só na memória: a fonte é o servidor, o mesmo que o conector do Claude usa.
+  /// Dia (AAAA-MM-DD) → grupos treinados, de todos os meses já buscados.
+  final Map<String, List<GrupoTreino>> diasTreino = {};
+  final Set<String> mesesTreino = {};
+  ResumoTreinos? resumoTreinos;
+  String? erroTreinos;
+
+  /// Marcações a caminho do servidor ("AAAA-MM-DD|grupo").
+  final Set<String> salvandoTreino = {};
+  final Map<String, Future<void>> _buscandoMes = {};
+
+  /// Cliente HTTP dos treinos (os testes trocam por um falso).
+  http.Client? clienteHttp;
+  ApiSaude get _apiTreinos => ApiSaude(arm.apiUrl, arm.apiKey, cliente: clienteHttp);
+  bool get carregandoTreinos => _buscandoMes.isNotEmpty;
 
   /// Medição esperando o "É você?".
   Medicao? aConfirmar;
@@ -153,6 +170,85 @@ class EstadoApp extends ChangeNotifier {
     return p != null && p.data == dataBrasilia(DateTime.now()) ? p : null;
   }
 
+  // ── Treinos ──────────────────────────────────────────────────────────────
+
+  /// Busca o mês [mes] (AAAA-MM) no Worker. Sem [forcar], não busca de novo um mês já carregado.
+  Future<void> carregarMesTreinos(String mes, {bool forcar = false}) {
+    if (arm.apiKey.isEmpty) return Future.value();
+    if (!forcar && mesesTreino.contains(mes) && !_buscandoMes.containsKey(mes)) return Future.value();
+    final f = _buscandoMes[mes] ??= _buscarMesTreinos(mes).whenComplete(() {
+      _buscandoMes.remove(mes);
+      notifyListeners();
+    });
+    notifyListeners();
+    return f;
+  }
+
+  Future<void> _buscarMesTreinos(String mes) async {
+    try {
+      final t = await _apiTreinos.baixarTreinos(mes);
+      // Dias com marcação a caminho ficam como estão (a resposta dela atualiza).
+      final ocupados = salvandoTreino.map((k) => k.split('|').first).toSet();
+      diasTreino.removeWhere((d, _) => d.startsWith('$mes-') && !ocupados.contains(d));
+      t.dias.forEach((d, g) {
+        if (!ocupados.contains(d)) diasTreino[d] = g;
+      });
+      mesesTreino.add(mes);
+      resumoTreinos = t.resumo;
+      erroTreinos = null;
+    } catch (e) {
+      erroTreinos = '$e';
+    }
+  }
+
+  void _definirDia(String data, Iterable<GrupoTreino> grupos) {
+    final l = grupos.toSet().toList()..sort((a, b) => a.index - b.index);
+    if (l.isEmpty) {
+      diasTreino.remove(data);
+    } else {
+      diasTreino[data] = l;
+    }
+  }
+
+  /// Marca/desmarca [g] no dia [data] na hora e salva no servidor.
+  /// Se o servidor recusar ou não houver conexão, volta ao estado anterior e devolve a mensagem de erro.
+  Future<String?> alternarTreino(String data, GrupoTreino g) async {
+    if (arm.apiKey.isEmpty) return 'Chave da API não configurada (Ajustes).';
+    final chave = '$data|${g.chave}';
+    if (salvandoTreino.contains(chave)) return null;
+    final antes = diasTreino[data] ?? const <GrupoTreino>[];
+    final feito = !antes.contains(g);
+    _definirDia(data, feito ? [...antes, g] : antes.where((x) => x != g));
+    salvandoTreino.add(chave);
+    notifyListeners();
+    try {
+      final r = await _apiTreinos.marcarTreino(data, g, feito);
+      salvandoTreino.remove(chave);
+      // O servidor manda o dia inteiro; grupos deste dia ainda a caminho mantêm o estado local.
+      final local = diasTreino[data] ?? const <GrupoTreino>[];
+      _definirDia(data, [
+        for (final x in GrupoTreino.values)
+          if (salvandoTreino.contains('$data|${x.chave}') ? local.contains(x) : r.grupos.contains(x)) x,
+      ]);
+      resumoTreinos = r.resumo;
+      return null;
+    } catch (e) {
+      salvandoTreino.remove(chave);
+      final atual = diasTreino[data] ?? const <GrupoTreino>[];
+      _definirDia(data, feito ? atual.where((x) => x != g) : [...atual, g]);
+      return '$e';
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  void _limparTreinos() {
+    diasTreino.clear();
+    mesesTreino.clear();
+    resumoTreinos = null;
+    erroTreinos = null;
+  }
+
   Future<void> sincronizar({bool lerSaude = true, String? origem}) async {
     if (lerSaude) unawaited(atualizarPrato());
     if (sincronizando) return;
@@ -242,6 +338,7 @@ class EstadoApp extends ChangeNotifier {
     arm.apiKey = chave;
     arm.historicoRecuperado = false;
     await arm.salvar();
+    _limparTreinos();
     notifyListeners();
     await sincronizar(lerSaude: false);
   }
