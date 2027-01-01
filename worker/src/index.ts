@@ -1156,7 +1156,7 @@ function createServer() {
 				const db = await abrir(env);
 				const p = await acharPessoa(db, pessoa);
 				const livro = await livroAtual(db, p.pessoa);
-				return json({ pessoa: p.nome, livro, motivo: livro ? undefined : "nenhum livro em andamento" });
+				return json({ pessoa: p.nome, livro, motivo: livro ? undefined : "nenhum livro em andamento. Livro só colocado na estante não conta: ele aparece depois de aberto no app Leitura, com internet" });
 			} catch (e) {
 				return falha(e);
 			}
