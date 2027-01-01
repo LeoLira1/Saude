@@ -1,0 +1,201 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createClient } from "@libsql/client";
+import { DDL } from "../src/db.ts";
+import {
+	acharPessoa,
+	BLOQUEIO_MS,
+	CONVITE_MS,
+	criarConvite,
+	entrar,
+	estadoLeitura,
+	juntar,
+	MAX_BLOQUEIOS,
+	pessoaDoToken,
+	sairAparelho,
+	sincronizar,
+	trocarPin,
+	usarConvite,
+	validarSessao,
+} from "../src/leitura.ts";
+
+const SEGREDO = "segredo-de-teste";
+const AGORA = Date.parse("2027-01-10T15:00:00Z"); // 12:00 em Brasília
+const pastas: string[] = [];
+after(() => pastas.forEach((p) => rmSync(p, { recursive: true, force: true })));
+
+// Banco em arquivo: o ":memory:" perde as tabelas quando há transação.
+async function banco() {
+	const pasta = mkdtempSync(join(tmpdir(), "leitura-"));
+	pastas.push(pasta);
+	const db = createClient({ url: `file:${join(pasta, "t.db")}` });
+	await db.batch(DDL, "write");
+	return db;
+}
+
+async function comPin(pessoa: string, pin: string, db?: Awaited<ReturnType<typeof banco>>) {
+	const d = db ?? (await banco());
+	const r = await usarConvite(d, SEGREDO, { pessoa, codigo: await criarConvite(d, pessoa, AGORA), pin }, AGORA);
+	return { db: d, ...r };
+}
+
+const livro = (mudar = {}) => ({
+	id: "L1", titulo: "Dom Casmurro", autor: "Machado", tipo: "epub", total: 300_000, pos: 3000, progresso: 0.01, //
+	aberto_em: "2027-01-10 10:00:00", terminado_em: null, ...mudar,
+});
+const sessao = (mudar = {}) => ({
+	id: "S1", livro_id: "L1", inicio: "2027-01-10 10:00:00", fim: "2027-01-10 10:10:00", segundos: 600, //
+	pos_inicial: 0, pos_final: 3000, trechos: [[0, 1500], [1500, 3000]], ...mudar,
+});
+
+test("criar as tabelas duas vezes não muda nada e Leo e Fran já existem com meta de 30", async () => {
+	const db = await banco();
+	await db.batch(DDL, "write");
+	assert.deepEqual(await acharPessoa(db), { pessoa: "leo", nome: "Leo", meta_min: 30 });
+	assert.equal((await acharPessoa(db, " FRAN ")).pessoa, "fran");
+	await assert.rejects(acharPessoa(db, "Maria"), /Leo ou Fran/);
+});
+
+test("convite: uso único, só da pessoa certa, vence em 24 h e o novo cancela o antigo", async () => {
+	const db = await banco();
+	const usar = (pessoa: string, codigo: string, agora = AGORA) => usarConvite(db, SEGREDO, { pessoa, codigo, pin: "1234" }, agora);
+	const c = await criarConvite(db, "leo", AGORA);
+	assert.match(c, /^[2-9A-Z]{4}-[2-9A-Z]{4}$/);
+	await assert.rejects(usar("fran", c), /inválido/);
+	await usar("leo", ` ${c.toLowerCase().replace("-", " ")} `); // aceita minúsculas e espaço
+	await assert.rejects(usar("leo", c), /já usado/);
+	const velho = await criarConvite(db, "leo", AGORA);
+	const novo = await criarConvite(db, "leo", AGORA);
+	await assert.rejects(usar("leo", velho), /inválido/);
+	await assert.rejects(usar("leo", novo, AGORA + CONVITE_MS + 1), /vencido/);
+	await assert.rejects(usarConvite(db, SEGREDO, { pessoa: "leo", codigo: novo, pin: "12a4" }, AGORA), /4 números/);
+	await usar("leo", novo); // PIN inválido não gastou o código
+});
+
+test("nem PIN, nem convite, nem token ficam legíveis no banco", async () => {
+	const { db, token } = await comPin("leo", "4821");
+	const c = await criarConvite(db, "fran", AGORA);
+	const tudo = JSON.stringify([
+		(await db.execute("SELECT * FROM leitura_pessoas")).rows,
+		(await db.execute("SELECT * FROM leitura_convites")).rows,
+		(await db.execute("SELECT * FROM leitura_aparelhos")).rows,
+	]);
+	for (const s of ["4821", c.replace("-", ""), token]) assert.ok(!tudo.includes(`"${s}"`));
+});
+
+test("PIN errado 5 vezes bloqueia por 15 min, até com o PIN certo; depois libera", async () => {
+	const { db } = await comPin("leo", "1234");
+	await comPin("fran", "9999", db);
+	const tenta = (pin: string, agora = AGORA) => entrar(db, SEGREDO, { pessoa: "leo", pin }, agora);
+	await assert.rejects(tenta("0000"), /Restam 4/);
+	for (const r of [/Restam 3/, /Restam 2/, /Resta 1/]) await assert.rejects(tenta("0000"), r);
+	await assert.rejects(tenta("0000"), { status: 429 });
+	await assert.rejects(tenta("1234"), /15 min/);
+	await entrar(db, SEGREDO, { pessoa: "fran", pin: "9999" }, AGORA); // a outra pessoa não é afetada
+	await assert.rejects(tenta("1234", AGORA + BLOQUEIO_MS - 1000), /1 min/);
+	const depois = AGORA + BLOQUEIO_MS + 1;
+	await assert.rejects(tenta("0000", depois), /Restam 4/);
+	assert.ok((await tenta("1234", depois)).token);
+	await assert.rejects(tenta("0000", depois), /Restam 4/); // acertar zera a conta
+});
+
+test("muitos pedidos ao mesmo tempo não passam de 5 tentativas; insistir demais exige convite", async () => {
+	const { db } = await comPin("leo", "1234");
+	const rs = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => entrar(db, SEGREDO, { pessoa: "leo", pin: String(5000 + i) }, AGORA)));
+	const motivos = rs.map((r) => (r.status === "rejected" ? String(r.reason.message) : "entrou"));
+	assert.equal(motivos.filter((m) => m.startsWith("PIN errado")).length, 5);
+	let t = AGORA;
+	for (let n = 1; n < MAX_BLOQUEIOS; n++) {
+		t += BLOQUEIO_MS + 1;
+		for (let i = 0; i < 5; i++) await assert.rejects(entrar(db, SEGREDO, { pessoa: "leo", pin: "0000" }, t));
+	}
+	t += BLOQUEIO_MS * 10;
+	await assert.rejects(entrar(db, SEGREDO, { pessoa: "leo", pin: "1234" }, t), /convite/);
+	await usarConvite(db, SEGREDO, { pessoa: "leo", codigo: await criarConvite(db, "leo", t), pin: "1234" }, t);
+	assert.ok((await entrar(db, SEGREDO, { pessoa: "leo", pin: "1234" }, t)).token);
+});
+
+test("redefinir e trocar o PIN desligam os outros aparelhos; sair desliga só este", async () => {
+	const { db, token: celular } = await comPin("leo", "1234");
+	const { token: tablet } = await entrar(db, SEGREDO, { pessoa: "leo", pin: "1234" }, AGORA);
+	assert.equal(await pessoaDoToken(db, tablet), "leo");
+	await assert.rejects(trocarPin(db, SEGREDO, celular, { pin_atual: "0000", pin_novo: "5678" }, AGORA), /PIN errado/);
+	await trocarPin(db, SEGREDO, celular, { pin_atual: "1234", pin_novo: "5678" }, AGORA);
+	assert.equal(await pessoaDoToken(db, celular), "leo");
+	await assert.rejects(pessoaDoToken(db, tablet), { status: 401 });
+	await assert.rejects(entrar(db, SEGREDO, { pessoa: "leo", pin: "1234" }, AGORA), /PIN errado/);
+	await sairAparelho(db, celular);
+	await assert.rejects(pessoaDoToken(db, celular), { status: 401 });
+	await assert.rejects(pessoaDoToken(db, "' OR 1=1"), { status: 401 });
+});
+
+test("sincronizar repetido não duplica; sessão que cresce só soma a diferença", async () => {
+	const db = await banco();
+	const envio = { livros: [livro()], sessoes: [sessao()] };
+	const r1 = await sincronizar(db, "leo", envio, AGORA);
+	assert.deepEqual(r1.dias, [{ data: "2027-01-10", segundos: 600, paginas: 2 }]);
+	assert.deepEqual(await sincronizar(db, "leo", envio, AGORA), r1);
+	const maior = sessao({ fim: "2027-01-10 10:20:00", segundos: 1200, pos_final: 6000, trechos: [[0, 6000]] });
+	const r2 = await sincronizar(db, "leo", { sessoes: [maior] }, AGORA);
+	assert.deepEqual(r2.dias, [{ data: "2027-01-10", segundos: 1200, paginas: 4 }]);
+	// Chega atrasada a versão antiga: nada diminui nem soma.
+	assert.deepEqual((await sincronizar(db, "leo", envio, AGORA)).dias, r2.dias);
+	assert.equal((await db.execute("SELECT COUNT(*) n FROM leitura_sessoes")).rows[0]!.n, 1);
+});
+
+test("reler conta minutos, não páginas; pular não conta o meio", async () => {
+	const db = await banco();
+	await sincronizar(db, "leo", { livros: [livro()], sessoes: [sessao()] }, AGORA);
+	const r = await sincronizar(db, "leo", { sessoes: [
+		sessao({ id: "S2", inicio: "2027-01-10 11:00:00", fim: "2027-01-10 11:05:00", segundos: 300 }),
+		sessao({ id: "S3", inicio: "2027-01-10 11:10:00", fim: "2027-01-10 11:11:00", segundos: 60, pos_final: 151_500, trechos: [[150_000, 151_500]] }),
+	] }, AGORA);
+	assert.deepEqual(r.dias, [{ data: "2027-01-10", segundos: 960, paginas: 3 }]);
+	assert.deepEqual(r.livros[0]!.lido, [[0, 3000], [150_000, 151_500]]);
+});
+
+test("PDF conta páginas reais", async () => {
+	const db = await banco();
+	const r = await sincronizar(db, "leo", { livros: [livro({ id: "P", tipo: "pdf", total: 90 })], sessoes: [sessao({ livro_id: "P", trechos: [[0, 1], [1, 2], [6, 7]] })] }, AGORA);
+	assert.equal(r.dias[0]!.paginas, 3);
+});
+
+test("Leo e Fran separados: mesmo livro e mesmo id de sessão não se misturam", async () => {
+	const db = await banco();
+	await sincronizar(db, "leo", { livros: [livro()], sessoes: [sessao()], meta_min: 45 }, AGORA);
+	const vazia = await estadoLeitura(db, "fran");
+	assert.deepEqual([vazia.dias, vazia.livros, vazia.meta_min], [[], [], 30]);
+	const f = await sincronizar(db, "fran", { livros: [livro({ titulo: "Da Fran" })], sessoes: [sessao({ segundos: 120 })] }, AGORA);
+	assert.deepEqual(f.dias, [{ data: "2027-01-10", segundos: 120, paginas: 2 }]);
+	const l = await estadoLeitura(db, "leo");
+	assert.deepEqual([l.dias[0]!.segundos, l.livros[0]!.titulo, l.meta_min], [600, "Dom Casmurro", 45]);
+	const v = await db.execute("SELECT pessoa, minutos FROM leitura_por_dia ORDER BY pessoa");
+	assert.deepEqual(v.rows.map((r) => [r.pessoa, r.minutos]), [["fran", 2], ["leo", 10]]);
+});
+
+test("item com defeito é recusado sem travar os outros", async () => {
+	const db = await banco();
+	const r = await sincronizar(db, "leo", { livros: [livro(), livro({ id: "X", tipo: "mobi" })], sessoes: [
+		sessao({ id: "A", segundos: 9999 }), sessao({ id: "B", livro_id: "nao-existe" }), sessao({ id: "C", inicio: "2027-02-30 10:00:00" }), sessao(),
+	] }, AGORA);
+	assert.deepEqual(r.recusadas.map((x) => x.id).sort(), ["A", "B", "C", "X"]);
+	assert.equal(r.dias[0]!.segundos, 600);
+	await assert.rejects(sincronizar(db, "leo", { meta_min: 0 }, AGORA), /meta/);
+	assert.throws(() => validarSessao(sessao({ inicio: "2027-01-15 10:00:00", fim: "2027-01-15 10:10:00" }), AGORA), /futuro/);
+	validarSessao(sessao({ inicio: "2027-01-09 23:50:00", fim: "2027-01-10 00:00:00" }), AGORA); // até a meia-noite vale
+	assert.throws(() => validarSessao(sessao({ inicio: "2027-01-09 23:50:00", fim: "2027-01-10 00:01:00" }), AGORA), /impossível/);
+});
+
+test("a posição mais recente vence entre dois aparelhos", async () => {
+	const db = await banco();
+	await sincronizar(db, "leo", { livros: [livro({ pos: 9000, aberto_em: "2027-01-10 11:00:00" })] }, AGORA);
+	await sincronizar(db, "leo", { livros: [livro({ pos: 100, aberto_em: "2027-01-09 11:00:00" })] }, AGORA);
+	assert.equal((await db.execute("SELECT pos FROM leitura_livros")).rows[0]!.pos, 9000);
+});
+
+test("juntar trechos", () => {
+	assert.deepEqual(juntar([[5, 9], [0, 3], [3, 5], [20, 20], [30, 40], [32, 35]]), [[0, 9], [30, 40]]);
+});

@@ -71,6 +71,7 @@ import {
 	validarDataTreino,
 } from "./treinos.ts";
 import type { Props } from "./utils.ts";
+import { acharPessoa, criarConvite } from "./leitura.ts";
 import { ErroValidacao, normalizarDataHora, validarMedicao } from "./validar.ts";
 
 function json(data: unknown) {
@@ -1095,6 +1096,32 @@ function createServer() {
 					ontem: fmt(dia(somarDias(hoje, -1))) ?? null,
 					agua_hoje: await aguaDoDia(db, hoje),
 					treinos: await resumoTreinos(db, hoje),
+				});
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"convite_leitura",
+		{
+			description:
+				"Gera um código de convite do app Leitura para Leo ou Fran: uso único, vale 24 horas. Serve para criar o PIN no primeiro acesso e para " +
+				"redefinir um PIN esquecido (o histórico de leitura fica; os aparelhos da pessoa precisam entrar de novo). Gerar outro cancela o anterior " +
+				"da mesma pessoa. Use só quando o usuário pedir e mostre o código para ele.",
+			inputSchema: z.object({ pessoa: z.string().min(1).max(40).describe("Leo ou Fran.") }),
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+		},
+		async ({ pessoa }) => {
+			try {
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				return json({
+					pessoa: p.nome,
+					codigo: await criarConvite(db, p.pessoa),
+					validade: "24 horas, uso único",
+					como_usar: `No app Leitura: ${p.nome} → "Primeiro acesso ou esqueci o PIN" → digitar o código e criar o PIN.`,
 				});
 			} catch (e) {
 				return falha(e);

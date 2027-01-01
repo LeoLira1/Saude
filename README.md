@@ -91,6 +91,19 @@ Os itens de cada refeição guardam os valores já calculados pelos gramas. As m
 `correlacionar` (ex.: `kcal_consumidas` x `peso` com `defasagem_dias = 1`). Períodos aceitos: `7d`,
 `30d`, `3 meses`, `1 ano`, `tudo`, `2026-05`, `2026-01-01..2026-03-31`.
 
+### App Leitura
+
+O registro do app [Leitura](https://github.com/LeoLira1/Leitura) usa este mesmo Worker e banco, só com tabelas `leitura_*`:
+pessoas, convites, aparelhos, livros e sessões. A view `leitura_por_dia` (`pessoa`, `data`, `minutos`, `paginas`, `sessoes`)
+fica pronta para outros apps.
+
+- Rotas em `/leitura/*` (`worker/src/leitura-api.ts`). Não usam a `APP_API_KEY`: depois do PIN, cada aparelho recebe um acesso
+  próprio, que só enxerga a leitura da pessoa dona dele.
+- O PIN é guardado com hash, sal e o secret `COOKIE_ENCRYPTION_KEY`. **Se esse secret mudar, os PINs param de funcionar** e é
+  preciso gerar convites novos; aparelhos já logados continuam.
+- 5 erros de PIN bloqueiam a pessoa por 15 minutos.
+- `convite_leitura` (pessoa) gera o código de uso único, válido por 24 h, para criar ou redefinir o PIN.
+
 ## Desenvolvimento
 
 ```bash

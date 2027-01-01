@@ -3,6 +3,7 @@ import type { AuthRequest, OAuthHelpers } from "@cloudflare/workers-oauth-provid
 import { Hono } from "hono";
 import { usuarioPermitido } from "./acesso.ts";
 import { api } from "./api.ts";
+import { leituraApi } from "./leitura-api.ts";
 import { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl, type Props } from "./utils.ts";
 import {
 	addApprovedClient,
@@ -220,6 +221,9 @@ app.get("/callback", async (c) => {
 		headers,
 	});
 });
+
+// App Leitura: cada aparelho tem o próprio acesso, dado depois do PIN.
+app.route("/leitura", leituraApi);
 
 // Endpoints do app Android (chave APP_API_KEY): POST /medicao, POST /atividade, GET /medicoes, GET /atividade.
 app.route("/", api);

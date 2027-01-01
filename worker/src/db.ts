@@ -1,4 +1,5 @@
 import { createClient, type Client, type InValue } from "@libsql/client/web";
+import { DDL_LEITURA } from "./leitura.ts";
 
 /** Tabelas do sistema de saúde. Criadas na primeira chamada (CREATE TABLE IF NOT EXISTS). */
 export const DDL = [
@@ -88,6 +89,8 @@ export const DDL = [
 		criado_em TEXT NOT NULL DEFAULT (datetime('now', '-3 hours')),
 		PRIMARY KEY (data, grupo)
 	)`,
+	// App Leitura (tabelas leitura_*).
+	...DDL_LEITURA,
 ];
 
 export const COLUNAS_MEDICAO = [
