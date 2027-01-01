@@ -94,7 +94,7 @@ Os itens de cada refeição guardam os valores já calculados pelos gramas. As m
 ### App Leitura
 
 O registro do app [Leitura](https://github.com/LeoLira1/Leitura) usa este mesmo Worker e banco, só com tabelas `leitura_*`:
-pessoas, convites, aparelhos, livros e sessões. A view `leitura_por_dia` (`pessoa`, `data`, `minutos`, `paginas`, `sessoes`)
+pessoas, convites, aparelhos, livros, sessões e marcações. A view `leitura_por_dia` (`pessoa`, `data`, `minutos`, `paginas`, `sessoes`)
 fica pronta para outros apps.
 
 - Rotas em `/leitura/*` (`worker/src/leitura-api.ts`). Não usam a `APP_API_KEY`: depois do PIN, cada aparelho recebe um acesso
@@ -106,6 +106,8 @@ fica pronta para outros apps.
 - 5 erros de PIN bloqueiam a pessoa por 15 minutos.
 - Ferramentas MCP (pessoa: Leo por padrão): `livro_atual`, `ver_leituras`, `resumo_leitura`, `definir_meta_leitura`,
   `registrar_leitura_manual` (livro de papel) e `apagar_leitura_manual`.
+- Marcações: palavras e trechos salvos no app chegam pela mesma sincronização. `ver_marcacoes` lista (padrão: as novas do Leo) e
+  `marcar_explicadas` grava o resumo da explicação. Remover no app apaga o texto daqui.
 - `convite_leitura` (pessoa) gera o código de uso único, válido por 24 h, para criar ou redefinir o PIN.
 
 ## Desenvolvimento

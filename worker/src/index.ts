@@ -77,11 +77,15 @@ import {
 	criarConvite,
 	gravarMetaLeitura,
 	livroAtual,
+	MARCACOES_MAX,
+	MARCACOES_PADRAO,
+	marcarExplicadas,
 	META_LEITURA_MAX,
 	META_LEITURA_MIN,
 	registrarManual,
 	resumoLeitura,
 	verLeituras,
+	verMarcacoes,
 } from "./leitura.ts";
 import { ErroValidacao, normalizarDataHora, validarMedicao } from "./validar.ts";
 
@@ -1276,6 +1280,71 @@ function createServer() {
 				const p = await acharPessoa(db, pessoa);
 				const leitura = await apagarManual(db, p.pessoa, id);
 				return json({ pessoa: p.nome, apagado: leitura != null, leitura, motivo: leitura ? undefined : `não há leitura manual com esse id para ${p.nome}` });
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"ver_marcacoes",
+		{
+			description:
+				"Palavras e trechos que a pessoa marcou no app Leitura para o Claude explicar, da mais antiga para a mais recente. Sem filtro, só as novas " +
+				"(ainda não explicadas). Cada uma traz id, texto, contexto, livro, capítulo, página, data, status e resumo. Contexto: na palavra, a frase " +
+				"inteira; no trecho, o que vem antes e depois, com […] no lugar do trecho. Explique pelo sentido no contexto e depois grave com " +
+				"marcar_explicadas. Se houver mais, o aviso diz quantas faltam. Só leitura.",
+			inputSchema: z.object({
+				pessoa: PESSOA,
+				livro: z.string().max(300).optional().describe("Título ou parte dele (sem diferenciar acento)."),
+				periodo: z
+					.string()
+					.max(40)
+					.optional()
+					.describe('Quando foi marcada: "hoje", "ontem", "7d", "30d", "2026-05", "2026-05-10" ou "2026-01-01..2026-03-31". Padrão: qualquer data.'),
+				tipo: z.enum(["palavra", "trecho"]).optional().describe("palavra = até 3 palavras; trecho = mais que isso. Padrão: os dois."),
+				status: z.enum(["nova", "explicada", "todas"]).optional().describe("Padrão: nova."),
+				limite: z.number().int().min(1).max(MARCACOES_MAX).optional().describe(`Quantas trazer (padrão ${MARCACOES_PADRAO}, máximo ${MARCACOES_MAX}).`),
+			}),
+			annotations: { readOnlyHint: true, openWorldHint: false },
+		},
+		async ({ pessoa, periodo, ...filtro }) => {
+			try {
+				const per = periodo ? lerPeriodo(periodo) : undefined;
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				return json({ pessoa: p.nome, periodo: per, ...(await verMarcacoes(db, p.pessoa, { ...filtro, inicio: per?.inicio, fim: per?.fim })) });
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"marcar_explicadas",
+		{
+			description:
+				"Depois de explicar marcações do app Leitura, grava um resumo curto de cada explicação e muda o status para \"explicada\". Use o id que vem em " +
+				"ver_marcacoes e só marque o que foi explicado na conversa. Repetir o id troca o resumo. Só altera marcações da própria pessoa.",
+			inputSchema: z.object({
+				marcacoes: z
+					.array(
+						z.object({
+							id: z.string().min(1).max(64),
+							resumo: z.string().trim().min(1).max(1000).describe("Explicação em 1 ou 2 frases."),
+						}),
+					)
+					.min(1)
+					.max(MARCACOES_MAX),
+				pessoa: PESSOA,
+			}),
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+		},
+		async ({ marcacoes, pessoa }) => {
+			try {
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				return json({ pessoa: p.nome, ...(await marcarExplicadas(db, p.pessoa, marcacoes)) });
 			} catch (e) {
 				return falha(e);
 			}

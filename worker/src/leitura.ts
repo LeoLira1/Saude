@@ -68,6 +68,31 @@ export const DDL_LEITURA = [
 	`CREATE VIEW IF NOT EXISTS leitura_por_dia AS
 		SELECT pessoa, data, SUM(segundos) / 60.0 AS minutos, SUM(paginas) AS paginas, COUNT(*) AS sessoes
 		FROM leitura_sessoes GROUP BY pessoa, data`,
+	// Palavras e trechos marcados no app. inicio/fim: EPUB = caracteres desde o começo do livro; PDF = página x 100.000 + letra na página.
+	// Removida: fica só a linha, sem o texto, para um reenvio atrasado não trazer a marcação de volta.
+	`CREATE TABLE IF NOT EXISTS leitura_marcacoes (
+		pessoa TEXT NOT NULL REFERENCES leitura_pessoas(pessoa),
+		id TEXT NOT NULL,
+		livro_id TEXT NOT NULL,
+		livro TEXT NOT NULL,
+		autor TEXT NOT NULL DEFAULT '',
+		capitulo TEXT NOT NULL DEFAULT '',
+		pagina INTEGER NOT NULL,
+		inicio INTEGER NOT NULL,
+		fim INTEGER NOT NULL,
+		tipo TEXT NOT NULL CHECK (tipo IN ('palavra', 'trecho')),
+		texto TEXT NOT NULL,
+		contexto TEXT NOT NULL DEFAULT '',
+		criada_em TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'nova' CHECK (status IN ('nova', 'explicada')),
+		resumo TEXT NOT NULL DEFAULT '',
+		explicada_em TEXT,
+		removida_em TEXT,
+		PRIMARY KEY (pessoa, id)
+	)`,
+	// O mesmo lugar do livro só tem uma marcação, mesmo salva em dois aparelhos.
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_leitura_marcacoes_lugar ON leitura_marcacoes(pessoa, livro_id, inicio, fim) WHERE removida_em IS NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_leitura_marcacoes_status ON leitura_marcacoes(pessoa, status, criada_em)`,
 ];
 
 export const CARACTERES_POR_PAGINA = 1500;
@@ -287,6 +312,8 @@ function textoCurto(v: unknown, campo: string, max: number, vazio = false): stri
 }
 
 const MAX_TOTAL = 200_000_000;
+/** Posição de marcação: no PDF é página x 100.000 + letra. */
+const MAX_POSICAO = 100_000_000_000;
 
 export type LivroEnviado = {
 	id: string; titulo: string; autor: string; tipo: "epub" | "pdf"; total: number; pos: number; progresso: number; //
@@ -343,6 +370,33 @@ export function validarSessao(v: unknown, agora = Date.now()): SessaoEnviada {
 	};
 }
 
+export type MarcacaoEnviada = {
+	id: string; livro_id: string; livro: string; autor: string; capitulo: string; pagina: number; inicio: number; fim: number; //
+	tipo: "palavra" | "trecho"; texto: string; contexto: string; criada_em: string;
+};
+
+export const MAX_TEXTO_MARCACAO = 20_000;
+
+export function validarMarcacao(v: unknown): MarcacaoEnviada {
+	const o = (v ?? {}) as Record<string, unknown>;
+	if (o.tipo !== "palavra" && o.tipo !== "trecho") throw new ErroValidacao("tipo deve ser palavra ou trecho");
+	const inicio = inteiro(o.inicio, "inicio", 0, MAX_POSICAO);
+	return {
+		id: textoCurto(o.id, "id da marcação", 64),
+		livro_id: textoCurto(o.livro_id, "livro_id", 64),
+		livro: textoCurto(o.livro, "livro", 300),
+		autor: textoCurto(o.autor, "autor", 300, true),
+		capitulo: textoCurto(o.capitulo, "capitulo", 300, true),
+		pagina: inteiro(o.pagina, "pagina", 1, MAX_TOTAL),
+		inicio,
+		fim: inteiro(o.fim, "fim", inicio + 1, MAX_POSICAO),
+		tipo: o.tipo,
+		texto: textoCurto(o.texto, "texto", MAX_TEXTO_MARCACAO),
+		contexto: textoCurto(o.contexto, "contexto", MAX_TEXTO_MARCACAO, true),
+		criada_em: quando(o.criada_em, "criada_em"),
+	};
+}
+
 export async function gravarMetaLeitura(db: Client, pessoa: string, minutos: unknown): Promise<number> {
 	const m = inteiro(minutos, "meta (5 a 600 minutos)", META_LEITURA_MIN, META_LEITURA_MAX);
 	await db.execute({ sql: "UPDATE leitura_pessoas SET meta_min = ? WHERE pessoa = ?", args: [m, pessoa] });
@@ -353,7 +407,7 @@ export async function gravarMetaLeitura(db: Client, pessoa: string, minutos: unk
  * Recebe o que mudou no aparelho. Pode chegar repetido ou aos pedaços: a mesma sessão (mesmo id) só cresce,
  * e página já lida não soma de novo. Item com defeito é devolvido em "recusadas", sem travar os outros.
  */
-export async function sincronizar(db: Client, pessoa: string, d: { livros?: unknown; sessoes?: unknown; meta_min?: unknown }, agora = Date.now()) {
+export async function sincronizar(db: Client, pessoa: string, d: { livros?: unknown; sessoes?: unknown; marcacoes?: unknown; marcacoes_removidas?: unknown; meta_min?: unknown }, agora = Date.now()) {
 	const lista = (v: unknown, campo: string) => {
 		if (v == null) return [];
 		if (!Array.isArray(v) || v.length > 500) throw new ErroValidacao(`${campo} deve ser uma lista de até 500`);
@@ -372,8 +426,10 @@ export async function sincronizar(db: Client, pessoa: string, d: { livros?: unkn
 		});
 	const livros = validos(lista(d.livros, "livros"), validarLivro);
 	const sessoes = validos(lista(d.sessoes, "sessoes"), (v) => validarSessao(v, agora));
+	const marcacoes = validos(lista(d.marcacoes, "marcacoes"), validarMarcacao);
+	const removidas = lista(d.marcacoes_removidas, "marcacoes_removidas").filter((id) => typeof id === "string");
 
-	if (livros.length || sessoes.length) {
+	if (livros.length || sessoes.length || marcacoes.length || removidas.length) {
 		const tx = await db.transaction("write");
 		try {
 			for (const l of livros) {
@@ -411,6 +467,22 @@ export async function sincronizar(db: Client, pessoa: string, d: { livros?: unkn
 					await tx.execute({ sql: "UPDATE leitura_livros SET lido = ? WHERE pessoa = ? AND livro_id = ?", args: [JSON.stringify(depois), pessoa, s.livro_id] });
 				}
 			}
+			// Remoções antes: tirar e marcar de novo o mesmo lugar chega no mesmo pacote.
+			for (const id of removidas) {
+				await tx.execute({
+					sql: `UPDATE leitura_marcacoes SET removida_em = datetime('now', '-3 hours'), texto = '', contexto = '', resumo = ''
+						WHERE pessoa = ? AND id = ? AND removida_em IS NULL`,
+					args: [pessoa, id as string],
+				});
+			}
+			for (const m of marcacoes) {
+				// Reenvio (mesmo id, até de uma já removida) ou mesmo lugar do livro: fica a que já existe.
+				await tx.execute({
+					sql: `INSERT INTO leitura_marcacoes (pessoa, id, livro_id, livro, autor, capitulo, pagina, inicio, fim, tipo, texto, contexto, criada_em)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+					args: [pessoa, m.id, m.livro_id, m.livro, m.autor, m.capitulo, m.pagina, m.inicio, m.fim, m.tipo, m.texto, m.contexto, m.criada_em],
+				});
+			}
 			await tx.commit();
 		} finally {
 			tx.close();
@@ -422,11 +494,12 @@ export async function sincronizar(db: Client, pessoa: string, d: { livros?: unkn
 
 /** Tudo que o app precisa para a tela de progresso, inclusive o que veio de outro aparelho ou do Claude. */
 export async function estadoLeitura(db: Client, pessoa: string) {
-	const [p, dias, livros] = await db.batch(
+	const [p, dias, livros, marcacoes] = await db.batch(
 		[
 			{ sql: "SELECT nome, meta_min FROM leitura_pessoas WHERE pessoa = ?", args: [pessoa] },
 			{ sql: "SELECT data, SUM(segundos) AS segundos, SUM(paginas) AS paginas FROM leitura_sessoes WHERE pessoa = ? GROUP BY data ORDER BY data", args: [pessoa] },
 			{ sql: "SELECT livro_id, titulo, autor, tipo, lido, terminado_em FROM leitura_livros WHERE pessoa = ?", args: [pessoa] },
+			{ sql: "SELECT id, livro_id, inicio, fim FROM leitura_marcacoes WHERE pessoa = ? AND removida_em IS NULL ORDER BY criada_em, rowid", args: [pessoa] },
 		],
 		"read",
 	);
@@ -443,6 +516,8 @@ export async function estadoLeitura(db: Client, pessoa: string) {
 			lido: JSON.parse(String(r.lido)) as Trecho[],
 			terminado_em: r.terminado_em == null ? null : String(r.terminado_em),
 		})),
+		// Só o lugar: é o que o app precisa para sublinhar, inclusive o que foi marcado em outro aparelho.
+		marcacoes: marcacoes!.rows.map((r) => ({ id: String(r.id), livro_id: String(r.livro_id), inicio: Number(r.inicio), fim: Number(r.fim) })),
 	};
 }
 
@@ -739,4 +814,89 @@ export async function apagarManual(db: Client, pessoa: string, id: string) {
 	} finally {
 		tx.close();
 	}
+}
+
+// ── Marcações (conector MCP) ───────────────────────────────────────────────
+
+export const MARCACOES_PADRAO = 20;
+export const MARCACOES_MAX = 100;
+/** Trechos longos: a resposta para antes de ficar grande demais para a conversa. */
+const MAX_LETRAS_RESPOSTA = 60_000;
+
+export type FiltroMarcacoes = {
+	livro?: string; inicio?: string; fim?: string; tipo?: "palavra" | "trecho"; //
+	status?: "nova" | "explicada" | "todas"; limite?: number;
+};
+
+/** Marcações da pessoa, da mais antiga para a mais recente. Sem filtro, só as novas. */
+export async function verMarcacoes(db: Client, pessoa: string, f: FiltroMarcacoes = {}) {
+	const onde = ["pessoa = ?", "removida_em IS NULL"];
+	const args: (string | number)[] = [pessoa];
+	const status = f.status ?? "nova";
+	if (status !== "todas") {
+		onde.push("status = ?");
+		args.push(status);
+	}
+	if (f.tipo) {
+		onde.push("tipo = ?");
+		args.push(f.tipo);
+	}
+	if (f.inicio && f.fim) {
+		onde.push("substr(criada_em, 1, 10) BETWEEN ? AND ?");
+		args.push(f.inicio, f.fim);
+	}
+	if (f.livro?.trim()) {
+		// O SQLite não ignora acento: compara aqui.
+		const alvo = semAcento(f.livro);
+		const nomes = (await db.execute({ sql: "SELECT DISTINCT livro FROM leitura_marcacoes WHERE pessoa = ? AND removida_em IS NULL", args: [pessoa] })).rows
+			.map((r) => String(r.livro))
+			.filter((n) => semAcento(n).includes(alvo));
+		onde.push(`livro IN (${nomes.map(() => "?").join(", ")})`);
+		args.push(...nomes);
+	}
+	const filtro = onde.join(" AND ");
+	const limite = Math.min(f.limite ?? MARCACOES_PADRAO, MARCACOES_MAX);
+	const [conta, rs] = await db.batch(
+		[
+			{ sql: `SELECT COUNT(*) AS n FROM leitura_marcacoes WHERE ${filtro}`, args },
+			{ sql: `SELECT * FROM leitura_marcacoes WHERE ${filtro} ORDER BY criada_em, rowid LIMIT ?`, args: [...args, limite] },
+		],
+		"read",
+	);
+	const total = Number(conta!.rows[0]!.n);
+	const marcacoes = [];
+	let letras = 0;
+	for (const r of rs!.rows) {
+		letras += String(r.texto).length + String(r.contexto).length;
+		if (marcacoes.length && letras > MAX_LETRAS_RESPOSTA) break;
+		marcacoes.push({
+			id: String(r.id),
+			tipo: String(r.tipo),
+			texto: String(r.texto),
+			contexto: String(r.contexto) || null,
+			livro: String(r.livro),
+			autor: String(r.autor) || null,
+			capitulo: String(r.capitulo) || null,
+			pagina: Number(r.pagina),
+			data: String(r.criada_em),
+			status: String(r.status),
+			resumo: String(r.resumo) || null,
+		});
+	}
+	const faltam = total - marcacoes.length;
+	return { total, mostradas: marcacoes.length, aviso: faltam > 0 ? `há mais ${faltam} além destas` : undefined, marcacoes };
+}
+
+/** Grava o resumo de cada uma e muda para "explicada". Devolve os ids que não são da pessoa, não existem ou foram removidos. */
+export async function marcarExplicadas(db: Client, pessoa: string, itens: { id: string; resumo: string }[]) {
+	const rs = await db.batch(
+		itens.map((i) => ({
+			sql: `UPDATE leitura_marcacoes SET status = 'explicada', resumo = ?, explicada_em = datetime('now', '-3 hours')
+				WHERE pessoa = ? AND id = ? AND removida_em IS NULL`,
+			args: [textoCurto(i.resumo, "resumo", 1000), pessoa, i.id],
+		})),
+		"write",
+	);
+	const nao_encontradas = itens.filter((_, n) => !rs[n]!.rowsAffected).map((i) => i.id);
+	return { explicadas: itens.length - nao_encontradas.length, nao_encontradas };
 }

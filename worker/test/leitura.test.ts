@@ -17,6 +17,7 @@ import {
 	estadoLeitura,
 	juntar,
 	livroAtual,
+	marcarExplicadas,
 	MAX_BLOQUEIOS,
 	pessoaDoToken,
 	registrarManual,
@@ -27,6 +28,7 @@ import {
 	usarConvite,
 	validarSessao,
 	verLeituras,
+	verMarcacoes,
 } from "../src/leitura.ts";
 
 const SEGREDO = "segredo-de-teste";
@@ -321,4 +323,89 @@ test("cartão do Saúde: semana de segunda a domingo, meta e livro, só do Leo",
 	await sincronizar(db, "fran", { livros: [livro({ titulo: "Da Fran" })], sessoes: [sessao({ segundos: 300 })] }, AGORA);
 	assert.deepEqual(await cartaoLeitura(db, HOJE), { hoje: HOJE, meta_min: 30, semana: [60, 0, 0, 0, 0, 0, 9], livro: { id: "L1", titulo: "Dom Casmurro", progresso_pct: 12 } });
 	assert.deepEqual((await cartaoLeitura(db, "2027-01-11")).semana, [0, 0, 0, 0, 0, 0, 0]); // segunda: semana nova
+});
+
+// ── Marcações ──
+
+const marca = (mudar = {}) => ({
+	id: "M1", livro_id: "L1", livro: "Dom Casmurro", autor: "Machado", capitulo: "Capítulo um", pagina: 2, inicio: 1600, fim: 1607, tipo: "palavra", //
+	texto: "ressaca", contexto: "Olhos de ressaca.", criada_em: "2027-01-10 10:05:00", ...mudar,
+});
+
+test("marcação: reenvio e mesmo lugar não duplicam; não mexe na contagem de leitura", async () => {
+	const db = await banco();
+	const antes = await sincronizar(db, "leo", { livros: [livro()], sessoes: [sessao()] }, AGORA);
+	const r = await sincronizar(db, "leo", { marcacoes: [marca()] }, AGORA);
+	assert.deepEqual(r.marcacoes, [{ id: "M1", livro_id: "L1", inicio: 1600, fim: 1607 }]);
+	assert.deepEqual([r.dias, r.livros, r.recusadas], [antes.dias, antes.livros, []]);
+	// Mesmo id de novo, e o mesmo lugar marcado em outro aparelho.
+	const r2 = await sincronizar(db, "leo", { marcacoes: [marca(), marca({ id: "M2" })] }, AGORA);
+	assert.deepEqual(r2.marcacoes, r.marcacoes);
+	const v = await verMarcacoes(db, "leo");
+	assert.deepEqual(v.marcacoes, [{
+		id: "M1", tipo: "palavra", texto: "ressaca", contexto: "Olhos de ressaca.", livro: "Dom Casmurro", autor: "Machado", capitulo: "Capítulo um", pagina: 2, //
+		data: "2027-01-10 10:05:00", status: "nova", resumo: null,
+	}]);
+});
+
+test("marcação removida some, apaga o texto e não volta num reenvio atrasado; o lugar pode ser marcado de novo", async () => {
+	const db = await banco();
+	await sincronizar(db, "leo", { marcacoes: [marca()] }, AGORA);
+	assert.deepEqual((await sincronizar(db, "leo", { marcacoes_removidas: ["M1", "nao-existe"] }, AGORA)).marcacoes, []);
+	assert.deepEqual((await sincronizar(db, "leo", { marcacoes: [marca()], marcacoes_removidas: ["M1"] }, AGORA)).marcacoes, []);
+	assert.deepEqual((await db.execute("SELECT texto, contexto FROM leitura_marcacoes")).rows.map((r) => [r.texto, r.contexto]), [["", ""]]);
+	assert.equal((await verMarcacoes(db, "leo", { status: "todas" })).total, 0);
+	assert.deepEqual((await sincronizar(db, "leo", { marcacoes: [marca({ id: "M3" })] }, AGORA)).marcacoes.map((m) => m.id), ["M3"]);
+	// Tirou e marcou de novo sem internet: os dois pedidos chegam juntos.
+	assert.deepEqual((await sincronizar(db, "leo", { marcacoes: [marca({ id: "M4" })], marcacoes_removidas: ["M3"] }, AGORA)).marcacoes.map((m) => m.id), ["M4"]);
+});
+
+test("marcações de Leo e Fran separadas: nem ver, nem explicar, nem remover a da outra pessoa", async () => {
+	const db = await banco();
+	await sincronizar(db, "leo", { marcacoes: [marca()] }, AGORA);
+	await sincronizar(db, "fran", { marcacoes: [marca({ texto: "da Fran" })] }, AGORA); // mesmo id e mesmo lugar
+	await sincronizar(db, "leo", { marcacoes: [marca({ id: "SoLeo", inicio: 1, fim: 5 })] }, AGORA);
+	await sincronizar(db, "fran", { marcacoes_removidas: ["SoLeo"] }, AGORA);
+	assert.deepEqual((await verMarcacoes(db, "fran")).marcacoes.map((m) => m.texto), ["da Fran"]);
+	assert.deepEqual(await marcarExplicadas(db, "fran", [{ id: "SoLeo", resumo: "x" }, { id: "M1", resumo: "y" }]), { explicadas: 1, nao_encontradas: ["SoLeo"] });
+	assert.equal((await verMarcacoes(db, "leo")).total, 2);
+	assert.equal((await verMarcacoes(db, "fran")).total, 0);
+});
+
+test("ver marcações: filtros, ordem, limite com aviso e explicadas", async () => {
+	const db = await banco();
+	await sincronizar(db, "leo", { marcacoes: [
+		marca({ id: "C", inicio: 30, criada_em: "2027-01-10 09:00:00", tipo: "trecho", texto: "um trecho bem comprido" }),
+		marca({ id: "A", inicio: 10, criada_em: "2027-01-08 09:00:00" }),
+		marca({ id: "B", inicio: 20, criada_em: "2027-01-09 23:59:59", livro: "Memórias Póstumas" }),
+	] }, AGORA);
+	const ids = async (f = {}) => (await verMarcacoes(db, "leo", f)).marcacoes.map((m) => m.id);
+	assert.deepEqual(await ids(), ["A", "B", "C"]);
+	assert.deepEqual(await ids({ livro: "memorias" }), ["B"]);
+	assert.deepEqual(await ids({ livro: "Duna" }), []);
+	assert.deepEqual(await ids({ tipo: "trecho" }), ["C"]);
+	assert.deepEqual(await ids({ inicio: "2027-01-09", fim: "2027-01-09" }), ["B"]);
+	const p = await verMarcacoes(db, "leo", { limite: 2 });
+	assert.deepEqual([p.total, p.mostradas, p.aviso], [3, 2, "há mais 1 além destas"]);
+	assert.deepEqual(await marcarExplicadas(db, "leo", [{ id: "A", resumo: "mar que puxa" }]), { explicadas: 1, nao_encontradas: [] });
+	assert.deepEqual(await ids(), ["B", "C"]);
+	assert.deepEqual(await ids({ status: "explicada" }), ["A"]);
+	assert.equal((await verMarcacoes(db, "leo", { status: "explicada" })).marcacoes[0]!.resumo, "mar que puxa");
+	assert.deepEqual(await ids({ status: "todas" }), ["A", "B", "C"]);
+	// O app reenviar não desfaz a explicação.
+	await sincronizar(db, "leo", { marcacoes: [marca({ id: "A", inicio: 10 })] }, AGORA);
+	assert.deepEqual(await ids({ status: "explicada" }), ["A"]);
+	// Trechos enormes: para antes e avisa.
+	await sincronizar(db, "leo", { marcacoes: [1, 2, 3, 4].map((n) => marca({ id: `G${n}`, inicio: 100 + n, tipo: "trecho", texto: "x".repeat(19_000) })) }, AGORA);
+	const g = await verMarcacoes(db, "leo", { tipo: "trecho" });
+	assert.deepEqual([g.total, g.mostradas], [5, 4]);
+});
+
+test("marcação com defeito é recusada sem travar as outras; posição de PDF cabe", async () => {
+	const db = await banco();
+	const r = await sincronizar(db, "leo", { marcacoes: [
+		marca({ id: "X", tipo: "nota" }), marca({ id: "Y", fim: 1600 }), marca({ id: "Z", texto: " " }), marca({ id: "P", inicio: 250_000_010, fim: 250_100_020 }), //
+	] }, AGORA);
+	assert.deepEqual(r.recusadas.map((x) => x.id), ["X", "Y", "Z"]);
+	assert.deepEqual(r.marcacoes.map((m) => m.fim), [250_100_020]);
 });
