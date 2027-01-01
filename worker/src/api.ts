@@ -2,6 +2,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { abrir, inserirMedicoes, lerAtividade, lerMedicoes, upsertAtividade } from "./db.ts";
 import { hojeBRT } from "./analise.ts";
 import { aguaDoDia } from "./agua.ts";
+import { cartaoLeitura } from "./leitura.ts";
 import { pratoDoDia } from "./refeicoes.ts";
 import { agruparPorDia, desmarcarTreino, gruposDoDia, lerTreinos, marcarTreino, normalizarGrupo, resumoTreinos, validarDataTreino } from "./treinos.ts";
 import { chaveConfere, ErroValidacao, lista, validarAtividade, validarMedicao } from "./validar.ts";
@@ -103,5 +104,8 @@ api.post("/treinos", chaveApp, async (c) => {
 	const [dia, resumo] = await Promise.all([gruposDoDia(db, data), resumoTreinos(db, hoje)]);
 	return c.json({ ok: true, alterado, dia, resumo });
 });
+
+/** Cartão "Leitura": semana, meta e livro atual do Leo. O registro em si chega pelas rotas /leitura/*. */
+api.get("/cartao-leitura", chaveApp, async (c) => c.json(await cartaoLeitura(await abrir(c.env), hojeBRT())));
 
 api.get("/ping", chaveApp, (c) => c.json({ ok: true, hoje: hojeBRT() }));

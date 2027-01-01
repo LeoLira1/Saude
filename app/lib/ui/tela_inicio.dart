@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../balanca/servico_balanca.dart';
 import '../data/modelos.dart';
+import 'cartao_leitura.dart';
 import 'estado_app.dart';
 import 'tema.dart';
 
@@ -63,7 +64,7 @@ class _TelaInicioState extends State<TelaInicio> {
         final ult = app.ultima;
         return RefreshIndicator(
           color: Cores.ciano,
-          onRefresh: () => Future.wait([app.sincronizar(origem: 'manual'), app.atualizarPrato()]),
+          onRefresh: () => Future.wait([app.sincronizar(origem: 'manual'), app.atualizarPrato(), app.atualizarLeitura()]),
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
@@ -95,6 +96,8 @@ class _TelaInicioState extends State<TelaInicio> {
               _CartaoPulseira(app: app, irParaAjustes: widget.irParaAjustes),
               const SizedBox(height: 14),
               _CartaoPrato(app: app),
+              const SizedBox(height: 14),
+              CartaoLeitura(leitura: app.leituraDeHoje),
               if (app.avisoSinc != null || app.pendentes > 0) ...[
                 const SizedBox(height: 12),
                 Text(

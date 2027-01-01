@@ -9,6 +9,7 @@ import {
 	acharPessoa,
 	apagarManual,
 	BLOQUEIO_MS,
+	cartaoLeitura,
 	CONVITE_MS,
 	criarConvite,
 	diasSeguidos,
@@ -307,4 +308,17 @@ test("leitura manual com dado impossível é recusada", async () => {
 	// Perto da meia-noite fica tudo no mesmo dia.
 	await tenta({ data: "2027-01-09", hora: "23:50" });
 	assert.equal((await verLeituras(db, "leo", "2027-01-09", "2027-01-09")).sessoes[0]!.fim, "00:00");
+});
+
+test("cartão do Saúde: semana de segunda a domingo, meta e livro, só do Leo", async () => {
+	const db = await banco();
+	assert.deepEqual(await cartaoLeitura(db, HOJE), { hoje: HOJE, meta_min: 30, semana: [0, 0, 0, 0, 0, 0, 0], livro: null });
+	await sincronizar(db, "leo", { livros: [livro({ progresso: 0.129 })], sessoes: [
+		sessao({ segundos: 599 }), // domingo
+		sessao({ id: "S2", inicio: "2027-01-04 10:00:00", fim: "2027-01-04 11:00:00", segundos: 3600 }), // segunda
+		sessao({ id: "S3", inicio: "2027-01-03 10:00:00", fim: "2027-01-03 11:00:00", segundos: 3600 }), // semana anterior
+	] }, AGORA);
+	await sincronizar(db, "fran", { livros: [livro({ titulo: "Da Fran" })], sessoes: [sessao({ segundos: 300 })] }, AGORA);
+	assert.deepEqual(await cartaoLeitura(db, HOJE), { hoje: HOJE, meta_min: 30, semana: [60, 0, 0, 0, 0, 0, 9], livro: { id: "L1", titulo: "Dom Casmurro", progresso_pct: 12 } });
+	assert.deepEqual((await cartaoLeitura(db, "2027-01-11")).semana, [0, 0, 0, 0, 0, 0, 0]); // segunda: semana nova
 });

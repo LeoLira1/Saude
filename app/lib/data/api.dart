@@ -65,6 +65,9 @@ class ApiSaude {
   Future<PratoDia> baixarPrato(String data) async =>
       PratoDia.fromJson(await _req('GET', '/prato?data=$data'));
 
+  /// Semana, meta e livro atual do app Leitura.
+  Future<LeituraSemana> baixarLeitura() async => LeituraSemana.fromJson(await _req('GET', '/cartao-leitura'));
+
   /// Dias treinados do mês [mes] (AAAA-MM) e o resumo de hoje.
   Future<TreinosMes> baixarTreinos(String mes) async => TreinosMes.fromJson(await _req('GET', '/treinos?mes=$mes'));
 

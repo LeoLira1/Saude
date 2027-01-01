@@ -101,6 +101,8 @@ fica pronta para outros apps.
   próprio, que só enxerga a leitura da pessoa dona dele.
 - O PIN é guardado com hash, sal e o secret `COOKIE_ENCRYPTION_KEY`. **Se esse secret mudar, os PINs param de funcionar** e é
   preciso gerar convites novos; aparelhos já logados continuam.
+- Cartão "Leitura" na tela Início: `GET /cartao-leitura` (com a `APP_API_KEY`), sempre com a leitura do Leo. Tocar abre o app
+  Leitura no livro atual.
 - 5 erros de PIN bloqueiam a pessoa por 15 minutos.
 - Ferramentas MCP (pessoa: Leo por padrão): `livro_atual`, `ver_leituras`, `resumo_leitura`, `definir_meta_leitura`,
   `registrar_leitura_manual` (livro de papel) e `apagar_leitura_manual`.

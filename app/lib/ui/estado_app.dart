@@ -170,6 +170,30 @@ class EstadoApp extends ChangeNotifier {
     return p != null && p.data == dataBrasilia(DateTime.now()) ? p : null;
   }
 
+  /// Resumo do app Leitura. Fica só na memória, como o prato.
+  LeituraSemana? _leitura;
+  Future<void>? _buscandoLeitura;
+
+  LeituraSemana? get leituraDeHoje {
+    final l = _leitura;
+    return l != null && l.hoje == dataBrasilia(DateTime.now()) ? l : null;
+  }
+
+  /// Sem conexão, mantém o que já tinha.
+  Future<void> atualizarLeitura() {
+    if (arm.apiKey.isEmpty) return Future.value();
+    return _buscandoLeitura ??= _buscarLeitura().whenComplete(() => _buscandoLeitura = null);
+  }
+
+  Future<void> _buscarLeitura() async {
+    try {
+      _leitura = await ApiSaude(arm.apiUrl, arm.apiKey, cliente: clienteHttp).baixarLeitura();
+      notifyListeners();
+    } catch (_) {
+      // O cartão segue com o último valor.
+    }
+  }
+
   // ── Treinos ──────────────────────────────────────────────────────────────
 
   /// Busca o mês [mes] (AAAA-MM) no Worker. Sem [forcar], não busca de novo um mês já carregado.
@@ -250,7 +274,10 @@ class EstadoApp extends ChangeNotifier {
   }
 
   Future<void> sincronizar({bool lerSaude = true, String? origem}) async {
-    if (lerSaude) unawaited(atualizarPrato());
+    if (lerSaude) {
+      unawaited(atualizarPrato());
+      unawaited(atualizarLeitura());
+    }
     if (sincronizando) return;
     sincronizando = true;
     notifyListeners();

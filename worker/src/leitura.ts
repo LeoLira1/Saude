@@ -3,7 +3,7 @@
  * Só tabelas próprias (leitura_*). Cada consulta é filtrada pela pessoa dona do aparelho, nunca por um nome vindo do app.
  */
 import type { Client, Transaction } from "@libsql/client/web";
-import { diasEntre, somarDias } from "./analise.ts";
+import { diasEntre, inicioSemana, somarDias } from "./analise.ts";
 import { ErroValidacao } from "./validar.ts";
 
 /** Acrescentado às tabelas do sistema em db.ts. */
@@ -463,7 +463,7 @@ export function diasSeguidos(segundosPorDia: Map<string, number>, hoje: string):
 const NOME_TIPO: Record<string, string> = { epub: "EPUB", pdf: "PDF", papel: "livro de papel" };
 
 /** Livro lido por último e ainda não terminado. */
-export async function livroAtual(db: Client, pessoa: string) {
+async function linhaLivroAtual(db: Client, pessoa: string) {
 	const rs = await db.execute({
 		sql: `SELECT l.*, s.segundos, s.ultima, s.sessoes FROM leitura_livros l
 			LEFT JOIN (SELECT livro_id, SUM(segundos) AS segundos, MAX(fim) AS ultima, COUNT(*) AS sessoes
@@ -472,7 +472,11 @@ export async function livroAtual(db: Client, pessoa: string) {
 			ORDER BY MAX(COALESCE(s.ultima, ''), COALESCE(l.aberto_em, '')) DESC LIMIT 1`,
 		args: [pessoa, pessoa],
 	});
-	const l = rs.rows[0];
+	return rs.rows[0] ?? null;
+}
+
+export async function livroAtual(db: Client, pessoa: string) {
+	const l = await linhaLivroAtual(db, pessoa);
 	if (!l) return null;
 	const porPagina = l.tipo === "epub" ? CARACTERES_POR_PAGINA : 1;
 	const total = Math.ceil(Number(l.total) / porPagina);
@@ -486,6 +490,31 @@ export async function livroAtual(db: Client, pessoa: string) {
 		minutos_lidos: minutos(Number(l.segundos ?? 0)),
 		sessoes: Number(l.sessoes ?? 0),
 		ultima_leitura: l.ultima == null ? (l.aberto_em == null ? null : String(l.aberto_em)) : String(l.ultima),
+	};
+}
+
+/** Cartão "Leitura" do app Saúde: minutos de cada dia da semana (segunda a domingo), meta e livro atual. */
+export async function cartaoLeitura(db: Client, hoje: string) {
+	const p = await acharPessoa(db);
+	const segunda = inicioSemana(hoje);
+	const [dias, l] = await Promise.all([
+		db.execute({
+			sql: "SELECT data, SUM(segundos) AS segundos FROM leitura_sessoes WHERE pessoa = ? AND data BETWEEN ? AND ? GROUP BY data",
+			args: [p.pessoa, segunda, somarDias(segunda, 6)],
+		}),
+		linhaLivroAtual(db, p.pessoa),
+	]);
+	const porDia = new Map(dias.rows.map((r) => [String(r.data), Number(r.segundos)]));
+	return {
+		hoje,
+		meta_min: p.meta_min,
+		// Minutos inteiros, arredondados para baixo como no app Leitura.
+		semana: Array.from({ length: 7 }, (_, i) => Math.floor((porDia.get(somarDias(segunda, i)) ?? 0) / 60)),
+		livro: l && {
+			id: String(l.livro_id),
+			titulo: String(l.titulo),
+			progresso_pct: Number(l.total) > 0 ? Math.floor(Number(l.progresso) * 100) : null,
+		},
 	};
 }
 

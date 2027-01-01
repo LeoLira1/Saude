@@ -332,3 +332,33 @@ String somarMeses(String mes, int n) {
   final d = DateTime.utc(p[0], p[1] + n);
   return '${d.year}-${d.month.toString().padLeft(2, '0')}';
 }
+
+/// Cartão "Leitura": resumo do app Leitura (GET /cartao-leitura).
+class LeituraSemana {
+  const LeituraSemana({required this.hoje, required this.metaMin, required this.semana, this.livroId, this.livro, this.progressoPct});
+
+  /// Dia a que os dados se referem (AAAA-MM-DD, Brasília).
+  final String hoje;
+  final int metaMin;
+
+  /// Minutos de segunda a domingo.
+  final List<int> semana;
+  final String? livroId;
+  final String? livro;
+  final int? progressoPct;
+
+  int get diaDaSemana => DateTime.parse(hoje).weekday - 1;
+  int get minutosHoje => semana[diaDaSemana];
+
+  factory LeituraSemana.fromJson(Map<String, dynamic> j) {
+    final l = j['livro'] as Map?;
+    return LeituraSemana(
+      hoje: j['hoje'] as String,
+      metaMin: (j['meta_min'] as num).toInt(),
+      semana: [for (final m in j['semana'] as List) (m as num).toInt()],
+      livroId: l?['id'] as String?,
+      livro: l?['titulo'] as String?,
+      progressoPct: (l?['progresso_pct'] as num?)?.toInt(),
+    );
+  }
+}
