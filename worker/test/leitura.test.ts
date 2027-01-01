@@ -7,19 +7,25 @@ import { createClient } from "@libsql/client";
 import { DDL } from "../src/db.ts";
 import {
 	acharPessoa,
+	apagarManual,
 	BLOQUEIO_MS,
 	CONVITE_MS,
 	criarConvite,
+	diasSeguidos,
 	entrar,
 	estadoLeitura,
 	juntar,
+	livroAtual,
 	MAX_BLOQUEIOS,
 	pessoaDoToken,
+	registrarManual,
+	resumoLeitura,
 	sairAparelho,
 	sincronizar,
 	trocarPin,
 	usarConvite,
 	validarSessao,
+	verLeituras,
 } from "../src/leitura.ts";
 
 const SEGREDO = "segredo-de-teste";
@@ -198,4 +204,107 @@ test("a posição mais recente vence entre dois aparelhos", async () => {
 
 test("juntar trechos", () => {
 	assert.deepEqual(juntar([[5, 9], [0, 3], [3, 5], [20, 20], [30, 40], [32, 35]]), [[0, 9], [30, 40]]);
+});
+
+// ── Conector MCP ──
+
+const HOJE = "2027-01-10";
+
+test("livro atual: último lido e não terminado, com página e %", async () => {
+	const db = await banco();
+	assert.equal(await livroAtual(db, "leo"), null);
+	await sincronizar(db, "leo", { livros: [
+		livro({ pos: 75_000, progresso: 0.25 }),
+		livro({ id: "L2", titulo: "Terminado", aberto_em: "2027-01-10 11:30:00", terminado_em: "2027-01-10 11:30:00" }),
+		livro({ id: "L3", titulo: "Antigo", aberto_em: "2027-01-02 10:00:00" }),
+	], sessoes: [sessao()] }, AGORA);
+	const a = (await livroAtual(db, "leo"))!;
+	assert.deepEqual([a.titulo, a.tipo, a.pagina, a.total_paginas, a.progresso_pct, a.minutos_lidos, a.ultima_leitura], ["Dom Casmurro", "EPUB", 51, 200, 25, 10, "2027-01-10 10:10:00"]);
+	await registrarManual(db, "leo", { livro: "Duna", minutos: 20, pagina_inicial: 1, pagina_final: 30, total_paginas: 600 }, AGORA);
+	const b = (await livroAtual(db, "leo"))!;
+	assert.deepEqual([b.titulo, b.tipo, b.pagina, b.progresso_pct], ["Duna", "livro de papel", 30, 5]);
+	assert.equal(await livroAtual(db, "fran"), null);
+});
+
+test("resumo: média desde o primeiro registro, dias seguidos, meta e terminados", async () => {
+	const db = await banco();
+	const ler = (data: string, minutos: number, mais = {}) => registrarManual(db, "leo", { livro: "Duna", minutos, paginas: 10, data, ...mais }, AGORA);
+	await ler("2027-01-07", 30);
+	await ler("2027-01-09", 40);
+	await ler(HOJE, 10, { terminou: true });
+	const p = await acharPessoa(db);
+	const r = await resumoLeitura(db, p, "2026-12-12", HOJE, HOJE);
+	assert.deepEqual(
+		[r.minutos, r.paginas, r.dias_contados, r.media_minutos_por_dia, r.media_paginas_por_dia, r.dias_com_leitura, r.dias_com_meta_batida, r.dias_seguidos],
+		[80, 30, 4, 20, 7.5, 3, 2, 2],
+	);
+	assert.deepEqual(r.livros_terminados.map((l) => l.titulo), ["Duna"]);
+	assert.deepEqual(r.hoje, { data: HOJE, minutos: 10, meta: 30, faltam: 20, meta_batida: false });
+	const vazio = await resumoLeitura(db, await acharPessoa(db, "fran"), "2026-12-12", HOJE, HOJE);
+	assert.deepEqual([vazio.minutos, vazio.media_minutos_por_dia, vazio.dias_seguidos, vazio.livros_terminados], [0, 0, 0, []]);
+	assert.equal((await resumoLeitura(db, p, "2026-01-01", "2026-01-31", HOJE)).dias_contados, 0);
+});
+
+test("dias seguidos: hoje sem ler ainda não quebra; menos de 1 min não conta", () => {
+	assert.equal(diasSeguidos(new Map([["2027-01-09", 60], ["2027-01-08", 600], ["2027-01-07", 59]]), HOJE), 2);
+	assert.equal(diasSeguidos(new Map([["2027-01-08", 600]]), HOJE), 0);
+});
+
+test("livro de papel: repetir o pedido não duplica, reler não soma página e continua de onde parou", async () => {
+	const db = await banco();
+	const r1 = await registrarManual(db, "leo", { livro: "Duna", minutos: 20, pagina_inicial: 1, pagina_final: 30 }, AGORA);
+	assert.ok(r1.gravado && r1.livro_novo && r1.paginas_novas === 30);
+	// Nova tentativa minutos depois.
+	assert.equal((await registrarManual(db, "leo", { livro: "duna ", minutos: 20, pagina_inicial: 1, pagina_final: 30 }, AGORA + 120_000)).gravado, false);
+	const r2 = await registrarManual(db, "leo", { livro: " DUNA", minutos: 15, pagina_inicial: 21, pagina_final: 40, hora: "11:00" }, AGORA);
+	assert.ok(r2.gravado && !r2.livro_novo && r2.livro === "Duna");
+	const r3 = await registrarManual(db, "leo", { livro: "Duna", minutos: 5, pagina_final: 50, total_paginas: 50 }, AGORA + 3600_000);
+	assert.ok(r3.gravado && r3.terminado);
+	const v = await verLeituras(db, "leo", HOJE, HOJE);
+	assert.deepEqual([v.livros.length, v.livros[0]!.minutos, v.livros[0]!.paginas, v.sessoes.length], [1, 40, 50, 3]);
+	assert.ok(v.sessoes.every((s) => s.manual && s.id));
+	const novo = await registrarManual(db, "leo", { livro: "Duna Messias", minutos: 5 }, AGORA);
+	assert.ok(novo.gravado);
+	assert.deepEqual(novo.outros_livros_de_papel, ["Duna"]);
+});
+
+test("apagar leitura manual refaz páginas e % e não toca nas do app nem nas da outra pessoa", async () => {
+	const db = await banco();
+	await sincronizar(db, "leo", { livros: [livro()], sessoes: [sessao()] }, AGORA);
+	const a = await registrarManual(db, "leo", { livro: "Duna", minutos: 20, pagina_inicial: 1, pagina_final: 30, hora: "08:00" }, AGORA);
+	const b = await registrarManual(db, "leo", { livro: "Duna", minutos: 20, pagina_inicial: 21, pagina_final: 100, total_paginas: 100, hora: "09:00" }, AGORA);
+	assert.equal(await apagarManual(db, "fran", a.id), null);
+	assert.equal(await apagarManual(db, "leo", "S1"), null);
+	assert.deepEqual(await apagarManual(db, "leo", a.id), { livro: "Duna", data: HOJE, minutos: 20 });
+	assert.equal((await verLeituras(db, "leo", HOJE, HOJE)).livros.find((l) => l.titulo === "Duna")!.paginas, 80);
+	await apagarManual(db, "leo", b.id);
+	const e = await estadoLeitura(db, "leo");
+	assert.deepEqual(e.livros.map((l) => l.titulo), ["Dom Casmurro"]);
+	assert.deepEqual(e.dias, [{ data: HOJE, segundos: 600, paginas: 2 }]);
+});
+
+test("apagar a leitura que terminou o livro reabre o livro", async () => {
+	const db = await banco();
+	await registrarManual(db, "leo", { livro: "Duna", minutos: 20, paginas: 5, data: "2027-01-08" }, AGORA);
+	const f = await registrarManual(db, "leo", { livro: "Duna", minutos: 20, paginas: 5, data: "2027-01-09", terminou: true }, AGORA);
+	assert.equal(await livroAtual(db, "leo"), null);
+	await apagarManual(db, "leo", f.id);
+	assert.equal((await livroAtual(db, "leo"))!.titulo, "Duna");
+});
+
+test("leitura manual com dado impossível é recusada", async () => {
+	const db = await banco();
+	const tenta = (d: object) => registrarManual(db, "leo", { livro: "Duna", minutos: 20, ...d }, AGORA);
+	await assert.rejects(tenta({ data: "2027-01-11" }), /futuro/);
+	await assert.rejects(tenta({ data: "2027-02-30" }), /data/);
+	await assert.rejects(tenta({ hora: "18:00" }), /ainda não chegou/);
+	await assert.rejects(tenta({ paginas: 5, pagina_final: 9 }), /não os dois/);
+	await assert.rejects(tenta({ pagina_final: 9 }), /pagina_inicial/);
+	await assert.rejects(tenta({ pagina_inicial: 9, pagina_final: 3 }), /antes da inicial/);
+	await tenta({ minutos: 900, data: "2027-01-08" });
+	await assert.rejects(tenta({ minutos: 600, data: "2027-01-08" }), /24 horas/);
+	assert.equal((await verLeituras(db, "leo", "2027-01-01", HOJE)).sessoes.length, 1);
+	// Perto da meia-noite fica tudo no mesmo dia.
+	await tenta({ data: "2027-01-09", hora: "23:50" });
+	assert.equal((await verLeituras(db, "leo", "2027-01-09", "2027-01-09")).sessoes[0]!.fim, "00:00");
 });

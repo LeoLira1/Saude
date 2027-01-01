@@ -102,6 +102,8 @@ fica pronta para outros apps.
 - O PIN é guardado com hash, sal e o secret `COOKIE_ENCRYPTION_KEY`. **Se esse secret mudar, os PINs param de funcionar** e é
   preciso gerar convites novos; aparelhos já logados continuam.
 - 5 erros de PIN bloqueiam a pessoa por 15 minutos.
+- Ferramentas MCP (pessoa: Leo por padrão): `livro_atual`, `ver_leituras`, `resumo_leitura`, `definir_meta_leitura`,
+  `registrar_leitura_manual` (livro de papel) e `apagar_leitura_manual`.
 - `convite_leitura` (pessoa) gera o código de uso único, válido por 24 h, para criar ou redefinir o PIN.
 
 ## Desenvolvimento

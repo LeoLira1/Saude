@@ -71,7 +71,18 @@ import {
 	validarDataTreino,
 } from "./treinos.ts";
 import type { Props } from "./utils.ts";
-import { acharPessoa, criarConvite } from "./leitura.ts";
+import {
+	acharPessoa,
+	apagarManual,
+	criarConvite,
+	gravarMetaLeitura,
+	livroAtual,
+	META_LEITURA_MAX,
+	META_LEITURA_MIN,
+	registrarManual,
+	resumoLeitura,
+	verLeituras,
+} from "./leitura.ts";
 import { ErroValidacao, normalizarDataHora, validarMedicao } from "./validar.ts";
 
 function json(data: unknown) {
@@ -1123,6 +1134,148 @@ function createServer() {
 					validade: "24 horas, uso único",
 					como_usar: `No app Leitura: ${p.nome} → "Primeiro acesso ou esqueci o PIN" → digitar o código e criar o PIN.`,
 				});
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	const PESSOA = z.string().max(40).optional().describe('"Leo" (padrão) ou "Fran".');
+
+	server.registerTool(
+		"livro_atual",
+		{
+			description:
+				"Livro que a pessoa está lendo: o último lido e ainda não terminado, com página, % lida, minutos já lidos e quando leu pela última vez. " +
+				"EPUB: 1 página = 1.500 caracteres. Só leitura.",
+			inputSchema: z.object({ pessoa: PESSOA }),
+			annotations: { readOnlyHint: true, openWorldHint: false },
+		},
+		async ({ pessoa }) => {
+			try {
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				const livro = await livroAtual(db, p.pessoa);
+				return json({ pessoa: p.nome, livro, motivo: livro ? undefined : "nenhum livro em andamento" });
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"ver_leituras",
+		{
+			description:
+				"Leituras do período: cada sessão (dia, horário, livro, minutos e páginas novas, da mais recente para a mais antiga) e o total por livro. " +
+				"Reler conta minutos, não páginas. As registradas à mão trazem o id, usado em apagar_leitura_manual. Só leitura.",
+			inputSchema: z.object({ periodo: PERIODO, pessoa: PESSOA }),
+			annotations: { readOnlyHint: true, openWorldHint: false },
+		},
+		async ({ periodo, pessoa }) => {
+			try {
+				const per = lerPeriodo(periodo ?? "30d");
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				return json({ pessoa: p.nome, periodo: per, ...(await verLeituras(db, p.pessoa, per.inicio, per.fim)) });
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"resumo_leitura",
+		{
+			description:
+				"Resumo da leitura no período: minutos, páginas, médias por dia (contando os dias sem leitura, a partir do primeiro registro), dias com leitura, " +
+				"dias com a meta ATUAL batida, livros terminados, dias seguidos até hoje (dia com 1 min ou mais conta) e hoje x meta. Só leitura.",
+			inputSchema: z.object({ periodo: PERIODO, pessoa: PESSOA }),
+			annotations: { readOnlyHint: true, openWorldHint: false },
+		},
+		async ({ periodo, pessoa }) => {
+			try {
+				const per = lerPeriodo(periodo ?? "30d");
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				return json({ pessoa: p.nome, periodo: per, ...(await resumoLeitura(db, p, per.inicio, per.fim, hojeBRT())) });
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"definir_meta_leitura",
+		{
+			description: `Define a meta diária de leitura da pessoa, em minutos (${META_LEITURA_MIN} a ${META_LEITURA_MAX}; padrão 30). O app Leitura recebe ao sincronizar.`,
+			inputSchema: z.object({
+				minutos: z.number().int().min(META_LEITURA_MIN).max(META_LEITURA_MAX).describe("Minutos por dia, ex.: 30."),
+				pessoa: PESSOA,
+			}),
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+		},
+		async ({ minutos, pessoa }) => {
+			try {
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				return json({ gravado: true, pessoa: p.nome, meta: await gravarMetaLeitura(db, p.pessoa, minutos), meta_anterior: p.meta_min });
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"registrar_leitura_manual",
+		{
+			description:
+				"Registra leitura de LIVRO DE PAPEL. O que é lido no app Leitura entra sozinho: não registre de novo. Páginas: use paginas (quantidade) OU " +
+				"pagina_inicial e pagina_final; só pagina_final continua de onde o livro parou. Use sempre o mesmo título para o mesmo livro. " +
+				"Se os minutos não foram ditos, pergunte; não invente.",
+			inputSchema: z.object({
+				livro: z.string().min(1).max(300).describe("Título."),
+				minutos: z.number().int().min(1).max(960),
+				pessoa: PESSOA,
+				autor: z.string().max(300).optional(),
+				data: z.string().max(10).optional().describe('"AAAA-MM-DD" (Brasília). Padrão: hoje.'),
+				hora: z.string().max(5).optional().describe('Hora de início "HH:MM", se foi dita.'),
+				paginas: z.number().int().min(1).optional().describe("Quantas páginas leu."),
+				pagina_inicial: z.number().int().min(1).optional(),
+				pagina_final: z.number().int().min(1).optional(),
+				total_paginas: z.number().int().min(1).optional().describe("Páginas do livro inteiro, para calcular a %."),
+				terminou: z.boolean().optional().describe("true se terminou o livro."),
+			}),
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+		},
+		async ({ pessoa, ...dados }) => {
+			try {
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				const r = await registrarManual(db, p.pessoa, dados);
+				const hoje = hojeBRT();
+				return json({ pessoa: p.nome, ...r, hoje: (await resumoLeitura(db, p, hoje, hoje, hoje)).hoje });
+			} catch (e) {
+				return falha(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"apagar_leitura_manual",
+		{
+			description:
+				"Apaga uma leitura de livro de papel registrada por engano, pelo id que vem em registrar_leitura_manual ou ver_leituras. " +
+				"Não apaga leituras feitas no app. Confirme com o usuário qual é antes de apagar.",
+			inputSchema: z.object({ id: z.string().min(1).max(64), pessoa: PESSOA }),
+			annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+		},
+		async ({ id, pessoa }) => {
+			try {
+				const db = await abrir(env);
+				const p = await acharPessoa(db, pessoa);
+				const leitura = await apagarManual(db, p.pessoa, id);
+				return json({ pessoa: p.nome, apagado: leitura != null, leitura, motivo: leitura ? undefined : `não há leitura manual com esse id para ${p.nome}` });
 			} catch (e) {
 				return falha(e);
 			}

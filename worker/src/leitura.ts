@@ -3,6 +3,7 @@
  * Só tabelas próprias (leitura_*). Cada consulta é filtrada pela pessoa dona do aparelho, nunca por um nome vindo do app.
  */
 import type { Client, Transaction } from "@libsql/client/web";
+import { diasEntre, somarDias } from "./analise.ts";
 import { ErroValidacao } from "./validar.ts";
 
 /** Acrescentado às tabelas do sistema em db.ts. */
@@ -443,4 +444,270 @@ export async function estadoLeitura(db: Client, pessoa: string) {
 			terminado_em: r.terminado_em == null ? null : String(r.terminado_em),
 		})),
 	};
+}
+
+// ── Consultas (conector MCP) ───────────────────────────────────────────────
+
+const minutos = (segundos: number) => Math.round(segundos / 6) / 10;
+const umaCasa = (n: number) => Math.round(n * 10) / 10;
+
+/** Dias seguidos com pelo menos 1 minuto. O dia de hoje só quebra a sequência amanhã. Mesma regra do app. */
+export function diasSeguidos(segundosPorDia: Map<string, number>, hoje: string): number {
+	const leu = (d: string) => (segundosPorDia.get(d) ?? 0) >= 60;
+	let d = leu(hoje) ? hoje : somarDias(hoje, -1);
+	let n = 0;
+	for (; leu(d); d = somarDias(d, -1)) n++;
+	return n;
+}
+
+const NOME_TIPO: Record<string, string> = { epub: "EPUB", pdf: "PDF", papel: "livro de papel" };
+
+/** Livro lido por último e ainda não terminado. */
+export async function livroAtual(db: Client, pessoa: string) {
+	const rs = await db.execute({
+		sql: `SELECT l.*, s.segundos, s.ultima, s.sessoes FROM leitura_livros l
+			LEFT JOIN (SELECT livro_id, SUM(segundos) AS segundos, MAX(fim) AS ultima, COUNT(*) AS sessoes
+				FROM leitura_sessoes WHERE pessoa = ? GROUP BY livro_id) s ON s.livro_id = l.livro_id
+			WHERE l.pessoa = ? AND l.terminado_em IS NULL
+			ORDER BY MAX(COALESCE(s.ultima, ''), COALESCE(l.aberto_em, '')) DESC LIMIT 1`,
+		args: [pessoa, pessoa],
+	});
+	const l = rs.rows[0];
+	if (!l) return null;
+	const porPagina = l.tipo === "epub" ? CARACTERES_POR_PAGINA : 1;
+	const total = Math.ceil(Number(l.total) / porPagina);
+	return {
+		titulo: String(l.titulo),
+		autor: String(l.autor) || null,
+		tipo: NOME_TIPO[String(l.tipo)],
+		pagina: l.tipo === "epub" ? Math.floor(Number(l.pos) / porPagina) + 1 : Number(l.pos) || null,
+		total_paginas: total || null,
+		progresso_pct: total ? Math.floor(Number(l.progresso) * 100) : null,
+		minutos_lidos: minutos(Number(l.segundos ?? 0)),
+		sessoes: Number(l.sessoes ?? 0),
+		ultima_leitura: l.ultima == null ? (l.aberto_em == null ? null : String(l.aberto_em)) : String(l.ultima),
+	};
+}
+
+async function diasDe(db: Client, pessoa: string) {
+	const rs = await db.execute({
+		sql: "SELECT data, SUM(segundos) AS segundos, SUM(paginas) AS paginas FROM leitura_sessoes WHERE pessoa = ? GROUP BY data ORDER BY data",
+		args: [pessoa],
+	});
+	return rs.rows.map((r) => ({ data: String(r.data), segundos: Number(r.segundos), paginas: Number(r.paginas) }));
+}
+
+const MAX_SESSOES = 200;
+
+/** Sessões do período, da mais recente para a mais antiga, com o total de cada livro. */
+export async function verLeituras(db: Client, pessoa: string, inicio: string, fim: string) {
+	const [sessoes, livros] = await db.batch(
+		[
+			{
+				sql: `SELECT s.*, l.titulo, l.tipo FROM leitura_sessoes s JOIN leitura_livros l ON l.pessoa = s.pessoa AND l.livro_id = s.livro_id
+					WHERE s.pessoa = ? AND s.data BETWEEN ? AND ? ORDER BY s.inicio DESC LIMIT ${MAX_SESSOES + 1}`,
+				args: [pessoa, inicio, fim],
+			},
+			{
+				sql: `SELECT l.titulo, l.tipo, SUM(s.segundos) AS segundos, SUM(s.paginas) AS paginas, COUNT(*) AS sessoes
+					FROM leitura_sessoes s JOIN leitura_livros l ON l.pessoa = s.pessoa AND l.livro_id = s.livro_id
+					WHERE s.pessoa = ? AND s.data BETWEEN ? AND ? GROUP BY l.livro_id ORDER BY segundos DESC`,
+				args: [pessoa, inicio, fim],
+			},
+		],
+		"read",
+	);
+	return {
+		livros: livros!.rows.map((r) => ({
+			titulo: String(r.titulo),
+			tipo: NOME_TIPO[String(r.tipo)],
+			minutos: minutos(Number(r.segundos)),
+			paginas: umaCasa(Number(r.paginas)),
+			sessoes: Number(r.sessoes),
+		})),
+		sessoes: sessoes!.rows.slice(0, MAX_SESSOES).map((r) => ({
+			data: String(r.data),
+			inicio: String(r.inicio).slice(11, 16),
+			fim: String(r.fim).slice(11, 16),
+			livro: String(r.titulo),
+			minutos: minutos(Number(r.segundos)),
+			paginas: umaCasa(Number(r.paginas)),
+			// Só as manuais podem ser apagadas.
+			...(r.origem === "manual" ? { manual: true, id: String(r.id) } : {}),
+		})),
+		cortado: sessoes!.rows.length > MAX_SESSOES ? `só as ${MAX_SESSOES} sessões mais recentes` : undefined,
+	};
+}
+
+export async function resumoLeitura(db: Client, p: Pessoa, inicio: string, fim: string, hoje: string) {
+	const todos = await diasDe(db, p.pessoa);
+	const dias = todos.filter((d) => d.data >= inicio && d.data <= fim);
+	const soma = (f: (d: (typeof dias)[number]) => number) => dias.reduce((s, d) => s + f(d), 0);
+	const segundos = soma((d) => d.segundos);
+	const paginas = soma((d) => d.paginas);
+	// Média a partir do primeiro registro: dias antes de existir leitura não puxam a média para baixo.
+	const primeiro = todos[0]?.data;
+	const de = primeiro && primeiro > inicio ? primeiro : inicio;
+	const ate = fim < hoje ? fim : hoje;
+	const nDias = primeiro && de <= ate ? diasEntre(de, ate) + 1 : 0;
+	const porDia = new Map(todos.map((d) => [d.data, d.segundos]));
+	const terminados = await db.execute({
+		sql: "SELECT titulo, autor, terminado_em FROM leitura_livros WHERE pessoa = ? AND substr(terminado_em, 1, 10) BETWEEN ? AND ? ORDER BY terminado_em DESC",
+		args: [p.pessoa, inicio, fim],
+	});
+	const hojeSeg = porDia.get(hoje) ?? 0;
+	return {
+		minutos: minutos(segundos),
+		paginas: umaCasa(paginas),
+		dias_com_leitura: dias.filter((d) => d.segundos >= 60).length,
+		dias_contados: nDias,
+		media_minutos_por_dia: nDias ? minutos(segundos / nDias) : 0,
+		media_paginas_por_dia: nDias ? umaCasa(paginas / nDias) : 0,
+		dias_com_meta_batida: dias.filter((d) => d.segundos >= p.meta_min * 60).length,
+		dias_seguidos: diasSeguidos(porDia, hoje),
+		livros_terminados: terminados.rows.map((r) => ({ titulo: String(r.titulo), autor: String(r.autor) || null, data: String(r.terminado_em).slice(0, 10) })),
+		hoje: {
+			data: hoje,
+			minutos: minutos(hojeSeg),
+			meta: p.meta_min,
+			faltam: minutos(Math.max(0, p.meta_min * 60 - hojeSeg)),
+			meta_batida: hojeSeg >= p.meta_min * 60,
+		},
+	};
+}
+
+// ── Livro de papel ─────────────────────────────────────────────────────────
+
+export type LeituraManual = {
+	livro: string; minutos: number; autor?: string; data?: string; hora?: string; paginas?: number; //
+	pagina_inicial?: number; pagina_final?: number; total_paginas?: number; terminou?: boolean;
+};
+
+const MAX_PAGINAS = 20_000;
+
+/** Refaz os números do livro de papel a partir das sessões: página repetida conta uma vez só. */
+async function recalcularPapel(tx: Transaction, pessoa: string, livro: string) {
+	const ss = (await tx.execute({ sql: "SELECT * FROM leitura_sessoes WHERE pessoa = ? AND livro_id = ? ORDER BY inicio, criado_em, id", args: [pessoa, livro] })).rows;
+	let lido: Trecho[] = [];
+	let pos = 0;
+	for (const s of ss) {
+		// Sessão com só a quantidade de páginas: vale o que foi dito.
+		if (!Number(s.pos_final)) continue;
+		const antes = tamanho(lido);
+		lido = juntar([...lido, [Number(s.pos_inicial) - 1, Number(s.pos_final)]]);
+		pos = Number(s.pos_final);
+		await tx.execute({ sql: "UPDATE leitura_sessoes SET paginas = ? WHERE pessoa = ? AND id = ?", args: [tamanho(lido) - antes, pessoa, String(s.id)] });
+	}
+	await tx.execute({
+		sql: `UPDATE leitura_livros SET lido = ?, pos = ?, aberto_em = ?,
+			progresso = CASE WHEN terminado_em IS NOT NULL THEN 1 WHEN total > 0 THEN MIN(1.0, ? * 1.0 / total) ELSE 0 END
+			WHERE pessoa = ? AND livro_id = ?`,
+		args: [JSON.stringify(lido), pos, ss.reduce<string | null>((m, s) => (m == null || String(s.fim) > m ? String(s.fim) : m), null), pos, pessoa, livro],
+	});
+}
+
+export async function registrarManual(db: Client, pessoa: string, d: LeituraManual, agora = Date.now()) {
+	const local = new Date(agora - 3 * 3600_000).toISOString().slice(0, 19).replace("T", " ");
+	const hoje = local.slice(0, 10);
+	const titulo = textoCurto(d.livro, "livro", 300);
+	const min = inteiro(d.minutos, "minutos (1 a 960)", 1, 960);
+	const data = d.data ?? hoje;
+	quando(`${data} 00:00:00`, "data");
+	if (data > hoje || data < "2000-01-01") throw new ErroValidacao("a data não pode ser no futuro nem antes de 2000");
+	if (d.hora != null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(d.hora)) throw new ErroValidacao("hora deve ser HH:MM");
+	const pag = (v: number | undefined, nome: string) => (v == null ? null : inteiro(v, nome, 1, MAX_PAGINAS));
+	const quantas = pag(d.paginas, "paginas");
+	let de = pag(d.pagina_inicial, "pagina_inicial");
+	const ate = pag(d.pagina_final, "pagina_final");
+	const total = pag(d.total_paginas, "total_paginas");
+	if (quantas != null && (de != null || ate != null)) throw new ErroValidacao("informe a quantidade de páginas OU a página inicial e a final, não os dois");
+	if (de != null && ate == null) throw new ErroValidacao("falta a pagina_final");
+
+	// Sem hora: hoje, acabou agora; em outro dia, meio-dia.
+	const meiaNoite = ms(`${data} 00:00:00`);
+	const ini = d.hora != null ? ms(`${data} ${d.hora}:00`) : data === hoje ? Math.max(meiaNoite, ms(local) - min * 60_000) : meiaNoite + 12 * 3600_000;
+	const texto = (t: number) => new Date(t).toISOString().slice(0, 19).replace("T", " ");
+	const inicio = texto(ini);
+	const fim = texto(Math.min(ini + min * 60_000, meiaNoite + 86_400_000));
+	if (ini > ms(local)) throw new ErroValidacao("a hora ainda não chegou");
+
+	const chave = semAcento(titulo).replace(/\s+/g, " ");
+	const livro = `papel-${(await sha256(chave)).slice(0, 32)}`;
+	// Mesmo pedido repetido tem o mesmo id: não registra duas vezes.
+	const id = `manual-${(await sha256(JSON.stringify([livro, data, d.hora ?? null, min, quantas, d.pagina_inicial ?? null, ate]))).slice(0, 32)}`;
+
+	const tx = await db.transaction("write");
+	try {
+		const ja = (await tx.execute({ sql: "SELECT 1 FROM leitura_sessoes WHERE pessoa = ? AND id = ?", args: [pessoa, id] })).rows[0];
+		if (ja) return { gravado: false as const, id, motivo: "esta leitura já estava registrada; se foi outra igual no mesmo dia, informe a hora de início" };
+		const velho = (await tx.execute({ sql: "SELECT titulo, pos FROM leitura_livros WHERE pessoa = ? AND livro_id = ?", args: [pessoa, livro] })).rows[0];
+		if (ate != null && de == null) {
+			if (!Number(velho?.pos)) throw new ErroValidacao("não sei de onde a leitura começou: informe também a pagina_inicial");
+			de = Number(velho!.pos) + 1;
+		}
+		if (de != null && de > ate!) throw new ErroValidacao(`a página final (${ate}) vem antes da inicial (${de})`);
+		const doDia = Number((await tx.execute({ sql: "SELECT COALESCE(SUM(segundos), 0) AS s FROM leitura_sessoes WHERE pessoa = ? AND data = ?", args: [pessoa, data] })).rows[0]!.s);
+		if (doDia + min * 60 > 86_400) throw new ErroValidacao(`o dia ${data} passaria de 24 horas de leitura`);
+
+		const terminou = d.terminou === true || (total != null && ate != null && ate >= total);
+		await tx.execute({
+			sql: `INSERT INTO leitura_livros (pessoa, livro_id, titulo, autor, tipo, total, terminado_em) VALUES (?, ?, ?, ?, 'papel', ?, ?)
+				ON CONFLICT (pessoa, livro_id) DO UPDATE SET
+					autor = CASE WHEN excluded.autor <> '' THEN excluded.autor ELSE autor END,
+					total = CASE WHEN excluded.total > 0 THEN excluded.total ELSE total END,
+					terminado_em = COALESCE(excluded.terminado_em, terminado_em)`,
+			args: [pessoa, livro, titulo, textoCurto(d.autor, "autor", 300, true), total ?? 0, terminou ? fim : null],
+		});
+		await tx.execute({
+			sql: `INSERT INTO leitura_sessoes (pessoa, id, livro_id, data, inicio, fim, segundos, pos_inicial, pos_final, paginas, origem)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual')`,
+			args: [pessoa, id, livro, data, inicio, fim, min * 60, de ?? 0, ate ?? 0, quantas ?? 0],
+		});
+		await recalcularPapel(tx, pessoa, livro);
+		const s = (await tx.execute({ sql: "SELECT paginas FROM leitura_sessoes WHERE pessoa = ? AND id = ?", args: [pessoa, id] })).rows[0]!;
+		const outros = velho ? [] : (await tx.execute({ sql: "SELECT titulo FROM leitura_livros WHERE pessoa = ? AND tipo = 'papel' AND livro_id <> ?", args: [pessoa, livro] })).rows;
+		await tx.commit();
+		return {
+			gravado: true as const,
+			id,
+			livro: velho ? String(velho.titulo) : titulo,
+			livro_novo: !velho,
+			// Ajuda a notar o mesmo livro escrito de outro jeito.
+			outros_livros_de_papel: outros.length ? outros.map((r) => String(r.titulo)) : undefined,
+			data,
+			minutos: min,
+			paginas_novas: Number(s.paginas),
+			terminado: terminou,
+		};
+	} finally {
+		tx.close();
+	}
+}
+
+/** Apaga uma leitura registrada à mão. As medidas pelo app não são apagadas por aqui. */
+export async function apagarManual(db: Client, pessoa: string, id: string) {
+	const tx = await db.transaction("write");
+	try {
+		const s = (
+			await tx.execute({
+				sql: `SELECT s.livro_id, s.data, s.fim, s.segundos, l.titulo FROM leitura_sessoes s JOIN leitura_livros l ON l.pessoa = s.pessoa AND l.livro_id = s.livro_id
+					WHERE s.pessoa = ? AND s.id = ? AND s.origem = 'manual'`,
+				args: [pessoa, id],
+			})
+		).rows[0];
+		if (!s) return null;
+		const livro = String(s.livro_id);
+		await tx.execute({ sql: "DELETE FROM leitura_sessoes WHERE pessoa = ? AND id = ?", args: [pessoa, id] });
+		await tx.execute({ sql: "UPDATE leitura_livros SET terminado_em = NULL WHERE pessoa = ? AND livro_id = ? AND terminado_em = ?", args: [pessoa, livro, String(s.fim)] });
+		await recalcularPapel(tx, pessoa, livro);
+		// Livro de papel sem nenhuma leitura some.
+		await tx.execute({
+			sql: "DELETE FROM leitura_livros WHERE pessoa = ? AND livro_id = ? AND NOT EXISTS (SELECT 1 FROM leitura_sessoes WHERE pessoa = ? AND livro_id = ?)",
+			args: [pessoa, livro, pessoa, livro],
+		});
+		await tx.commit();
+		return { livro: String(s.titulo), data: String(s.data), minutos: minutos(Number(s.segundos)) };
+	} finally {
+		tx.close();
+	}
 }
