@@ -6,6 +6,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../balanca/servico_balanca.dart';
 import '../core/composicao.dart';
+import '../core/metas.dart';
 import '../core/mi_scale_parser.dart';
 import '../data/api.dart';
 import '../data/armazenamento.dart';
@@ -170,6 +171,33 @@ class EstadoApp extends ChangeNotifier {
     return p != null && p.data == dataBrasilia(DateTime.now()) ? p : null;
   }
 
+  /// Meta de hoje. Até a primeira sincronização do dia terminar é provisória; depois fica fixa (ver [fixarMeta]).
+  /// Sem peso registrado: null.
+  MetaDia? get metaDeHoje {
+    final hoje = dataBrasilia(DateTime.now());
+    final fixa = arm.baseMeta;
+    final base = fixa?.data == hoje ? fixa : arm.calcularBaseMeta(hoje);
+    return base == null ? null : MetaDia.calcular(base, arm.ajustesMeta);
+  }
+
+  /// Grava o gasto médio e o peso que valem para a meta de hoje, uma vez por dia.
+  /// Roda no fim da sincronização, quando os dados de ontem da pulseira já chegaram.
+  static Future<void> fixarMeta(Armazenamento arm) async {
+    final hoje = dataBrasilia(DateTime.now());
+    if (arm.baseMeta?.data == hoje) return;
+    final base = arm.calcularBaseMeta(hoje);
+    if (base == null) return;
+    arm.baseMeta = base;
+    await arm.salvar();
+  }
+
+  /// Os ajustes valem na hora, sobre a mesma base do dia.
+  Future<void> salvarAjustesMeta(AjustesMeta a) async {
+    arm.ajustesMeta = a;
+    await arm.salvar();
+    notifyListeners();
+  }
+
   /// Resumo do app Leitura. Fica só na memória, como o prato.
   LeituraSemana? _leitura;
   Future<void>? _buscandoLeitura;
@@ -281,9 +309,12 @@ class EstadoApp extends ChangeNotifier {
     if (sincronizando) return;
     sincronizando = true;
     notifyListeners();
+    // O mesmo arquivo do começo ao fim: aoRetomar pode trocar o [arm] no meio.
+    final a = arm;
     try {
-      final r = await Sincronizacao(arm).tudo(lerSaude: lerSaude && hcPermissao, origem: lerSaude ? origem : null);
+      final r = await Sincronizacao(a).tudo(lerSaude: lerSaude && hcPermissao, origem: lerSaude ? origem : null);
       avisoSinc = r.erro;
+      await fixarMeta(a);
     } catch (e) {
       avisoSinc = '$e';
     } finally {

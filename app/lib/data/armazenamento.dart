@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/composicao.dart';
+import '../core/metas.dart';
 import 'modelos.dart';
 
 /// Endereço padrão do Worker (o nome "saude" vem de worker/wrangler.jsonc).
@@ -46,6 +47,26 @@ class Armazenamento {
 
   String get apiKey => (_dados['api_key'] as String?) ?? '';
   set apiKey(String v) => _dados['api_key'] = v.trim();
+
+  AjustesMeta get ajustesMeta => AjustesMeta.fromJson((_dados['ajustes_meta'] as Map?)?.cast<String, dynamic>());
+  set ajustesMeta(AjustesMeta a) => _dados['ajustes_meta'] = a.toJson();
+
+  /// Base da meta do dia já fixada (pode ser de um dia anterior: confira [BaseMeta.data]).
+  BaseMeta? get baseMeta => BaseMeta.fromJson((_dados['base_meta'] as Map?)?.cast<String, dynamic>());
+  set baseMeta(BaseMeta? b) => _dados['base_meta'] = b?.toJson();
+
+  /// Base da meta de [dia] com os dados de agora. Sem peso registrado: null.
+  BaseMeta? calcularBaseMeta(String dia) {
+    final ms = medicoesDistintas;
+    if (ms.isEmpty) return null;
+    // Medição sem metabolismo (ex.: manual só com o peso): vale o da última que tem.
+    final basal = ms.map((m) => m.metabolismoKcal).nonNulls.lastOrNull;
+    return BaseMeta(
+      data: dia,
+      peso: ms.last.peso,
+      gastoMedio: gastoMedio(hoje: dia, basal: basal, ativasPorDia: {for (final a in atividade.values) a.data: a.calorias}),
+    );
+  }
 
   bool get configurado => perfil != null;
 

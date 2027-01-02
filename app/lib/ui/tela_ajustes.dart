@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/composicao.dart';
+import '../core/metas.dart';
 import '../data/api.dart';
 import '../saude/agregador.dart';
 import 'estado_app.dart';
@@ -16,6 +17,9 @@ class TelaAjustes extends StatefulWidget {
 class _TelaAjustesState extends State<TelaAjustes> {
   late final TextEditingController _altura;
   late final TextEditingController _nasc;
+  late final TextEditingController _protKg;
+  late final TextEditingController _extras;
+  late final TextEditingController _gordura;
   late final TextEditingController _url;
   late final TextEditingController _chave;
   bool _masculino = true;
@@ -30,17 +34,25 @@ class _TelaAjustesState extends State<TelaAjustes> {
     _altura = TextEditingController(text: p == null ? '' : num1(p.alturaCm, 0));
     _nasc = TextEditingController(text: p == null ? '' : _fmtData(p.nascimento));
     _masculino = p?.masculino ?? true;
+    final meta = arm.ajustesMeta;
+    _protKg = TextEditingController(text: _fmtNum(meta.proteinaPorKg));
+    _extras = TextEditingController(text: _fmtNum(meta.kcalExtras));
+    _gordura = TextEditingController(text: _fmtNum(meta.gorduraPct));
     _url = TextEditingController(text: arm.apiUrl);
     _chave = TextEditingController(text: arm.apiKey);
   }
 
   @override
   void dispose() {
-    for (final c in [_altura, _nasc, _url, _chave]) {
+    for (final c in [_altura, _nasc, _protKg, _extras, _gordura, _url, _chave]) {
       c.dispose();
     }
     super.dispose();
   }
+
+  /// "2" em vez de "2,0".
+  static String _fmtNum(double v) => '$v'.replaceFirst(RegExp(r'\.0$'), '').replaceAll('.', ',');
+  static double? _lerNum(String s) => double.tryParse(s.trim().replaceAll(',', '.'));
 
   String _fmtData(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
@@ -61,6 +73,17 @@ class _TelaAjustesState extends State<TelaAjustes> {
     if (n == null || n.isAfter(DateTime.now())) return _msg('Nascimento no formato DD/MM/AAAA');
     await widget.app.salvarPerfil(Perfil(alturaCm: h, nascimento: n, masculino: _masculino));
     _msg('Perfil salvo');
+  }
+
+  Future<void> _salvarMetas() async {
+    final p = _lerNum(_protKg.text);
+    final e = _lerNum(_extras.text);
+    final g = _lerNum(_gordura.text);
+    if (p == null || !(p >= 0.5 && p <= 4)) return _msg('Proteína por kg entre 0,5 e 4');
+    if (e == null || !(e >= -1000 && e <= 2000)) return _msg('Calorias extras entre -1000 e 2000');
+    if (g == null || !(g >= 10 && g <= 60)) return _msg('Gordura entre 10 e 60%');
+    await widget.app.salvarAjustesMeta(AjustesMeta(proteinaPorKg: p, kcalExtras: e, gorduraPct: g));
+    _msg('Metas salvas');
   }
 
   Future<void> _escolherData() async {
@@ -122,6 +145,27 @@ class _TelaAjustesState extends State<TelaAjustes> {
             ),
             const SizedBox(height: 12),
             FilledButton(onPressed: _salvarPerfil, child: const Text('Salvar perfil')),
+          ]),
+          _Secao(titulo: 'Metas do prato', subtitulo: 'Calorias e macros do card "Hoje no prato"', children: [
+            TextField(
+              controller: _protKg,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Proteína por kg de peso (g)'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _extras,
+              keyboardType: const TextInputType.numberWithOptions(signed: true),
+              decoration: const InputDecoration(labelText: 'Calorias extras sobre o gasto médio (kcal)'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _gordura,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Gordura (% das calorias)'),
+            ),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: _salvarMetas, child: const Text('Salvar metas')),
           ]),
           _Secao(titulo: 'Servidor', subtitulo: 'Para onde as medições vão (Worker na Cloudflare)', children: [
             TextField(controller: _url, decoration: const InputDecoration(labelText: 'Endereço da API')),
