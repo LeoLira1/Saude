@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../balanca/servico_balanca.dart';
+import '../core/metas.dart';
 import '../data/modelos.dart';
 import 'cartao_leitura.dart';
 import 'estado_app.dart';
@@ -594,7 +595,7 @@ class _CartaoPratoState extends State<_CartaoPrato> with AutomaticKeepAliveClien
                 switchInCurve: Curves.easeInOut,
                 switchOutCurve: Curves.easeInOut,
                 transitionBuilder: (filho, a) => SizeTransition(sizeFactor: a, child: FadeTransition(opacity: a, child: filho)),
-                child: _aberto ? _MacrosPrato(prato: p) : const SizedBox(width: double.infinity),
+                child: _aberto ? _MacrosPrato(prato: p, meta: app.metaDeHoje) : const SizedBox(width: double.infinity),
               ),
             ]),
           ),
@@ -604,54 +605,84 @@ class _CartaoPratoState extends State<_CartaoPrato> with AutomaticKeepAliveClien
   }
 }
 
-/// Proteína, carboidrato e gordura do dia: gramas e a % das calorias que vem de cada um.
+/// Proteína, carboidrato e gordura do dia: gramas e o quanto falta para a meta de cada um.
 class _MacrosPrato extends StatelessWidget {
-  const _MacrosPrato({required this.prato});
+  const _MacrosPrato({required this.prato, required this.meta});
 
   /// null: ainda não carregou (ou sem conexão).
   final PratoDia? prato;
 
+  /// null: sem peso registrado. Mostra só os gramas.
+  final MetaDia? meta;
+
   @override
   Widget build(BuildContext context) {
     final p = prato;
-    if (p == null || !p.temRefeicao) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: SizedBox(
-          width: double.infinity,
-          child: Text(
-            p == null ? 'Sem dados de hoje. Puxe a tela para atualizar.' : 'Nenhuma refeição registrada hoje',
-            style: const TextStyle(color: Cores.suave),
-          ),
-        ),
-      );
-    }
-    final pct = p.pctMacros;
-    final macros = [
-      ('Proteína', p.proteinaG, pct.proteina, Cores.rosa),
-      ('Carboidrato', p.carboG, pct.carbo, Cores.ambar),
-      ('Gordura', p.gorduraG, pct.gordura, Cores.violeta),
-    ];
+    final m = meta;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const SizedBox(height: 14),
       const Divider(height: 1, color: Cores.borda),
-      for (final (nome, gramas, parte, cor) in macros)
-        Padding(
-          padding: const EdgeInsets.only(top: 14),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Expanded(child: Text(nome, style: const TextStyle(color: Cores.suave))),
-              Text('${milhar(gramas)} g', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-            ]),
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: LinearProgressIndicator(value: parte / 100, minHeight: 5, color: cor, backgroundColor: Cores.cartao2),
+      const SizedBox(height: 14),
+      if (p == null)
+        const Text('Sem dados de hoje. Puxe a tela para atualizar.', style: TextStyle(color: Cores.suave))
+      else ...[
+        if (m != null)
+          Text('Meta do dia: ${milhar(p.kcal)} de ${milhar(m.kcal)} kcal', style: const TextStyle(fontWeight: FontWeight.w600)),
+        if (!p.temRefeicao)
+          Padding(
+            padding: EdgeInsets.only(top: m == null ? 0 : 8),
+            child: const Text('Nenhuma refeição registrada hoje', style: TextStyle(color: Cores.suave)),
+          )
+        else
+          for (final (i, (nome, gramas, alvo, cor)) in [
+            ('Proteína', p.proteinaG, m?.proteinaG, Cores.ciano),
+            ('Carboidrato', p.carboG, m?.carboG, Cores.ambar),
+            ('Gordura', p.gorduraG, m?.gorduraG, Cores.violeta),
+          ].indexed)
+            Padding(
+              padding: EdgeInsets.only(top: i == 0 && m == null ? 0 : 14),
+              child: _LinhaMacro(nome: nome, gramas: gramas, meta: alvo, cor: cor),
             ),
-            const SizedBox(height: 4),
-            Text('$parte% das calorias', style: TextStyle(color: cor, fontSize: 11)),
-          ]),
+      ],
+    ]);
+  }
+}
+
+class _LinhaMacro extends StatelessWidget {
+  const _LinhaMacro({required this.nome, required this.gramas, required this.meta, required this.cor});
+  final String nome;
+  final double gramas;
+  final double? meta;
+  final Color cor;
+
+  @override
+  Widget build(BuildContext context) {
+    final alvo = meta;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(child: Text(nome, style: const TextStyle(color: Cores.suave))),
+        Text.rich(TextSpan(children: [
+          TextSpan(
+            text: alvo == null ? '${milhar(gramas)} g' : milhar(gramas),
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+          ),
+          if (alvo != null) TextSpan(text: ' de ${milhar(alvo)} g', style: const TextStyle(color: Cores.suave)),
+        ])),
+      ]),
+      if (alvo != null) ...[
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: LinearProgressIndicator(
+            value: alvo <= 0 ? 1 : (gramas / alvo).clamp(0, 1).toDouble(),
+            minHeight: 5,
+            color: cor,
+            backgroundColor: Cores.cartao2,
+          ),
         ),
+        const SizedBox(height: 4),
+        Text(situacaoMeta(gramas, alvo), style: TextStyle(color: cor, fontSize: 11)),
+      ],
     ]);
   }
 }

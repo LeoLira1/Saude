@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:saude/balanca/servico_balanca.dart';
 import 'package:saude/core/composicao.dart';
+import 'package:saude/core/metas.dart';
 import 'package:saude/core/mi_scale_parser.dart';
 import 'package:saude/data/armazenamento.dart';
 import 'package:saude/data/modelos.dart';
@@ -99,6 +100,7 @@ void main() {
   tearDown(() => dir.deleteSync(recursive: true));
 
   final chave = GlobalKey();
+  late EstadoApp appDoTeste;
 
   Future<void> foto(WidgetTester t, String nome) async {
     final pasta = Platform.environment['SCREENSHOTS'];
@@ -115,6 +117,7 @@ void main() {
     t.view.devicePixelRatio = 2;
     addTearDown(t.view.reset);
     final app = await t.runAsync(() => _estado(dir));
+    appDoTeste = app!;
     await t.pumpWidget(RepaintBoundary(
       key: chave,
       child: MaterialApp(
@@ -122,7 +125,7 @@ void main() {
         theme: temaEscuro(),
         home: Scaffold(
           appBar: AppBar(title: Text(titulo)),
-          body: tela(app!),
+          body: tela(app),
           bottomNavigationBar: NavigationBar(selectedIndex: 0, destinations: const [
             NavigationDestination(icon: Icon(Icons.monitor_weight_outlined), label: 'Início'),
             NavigationDestination(icon: Icon(Icons.show_chart), label: 'Histórico'),
@@ -155,22 +158,57 @@ void main() {
 
   testWidgets('prato: um toque mostra os macros, outro recolhe', (t) async {
     await render(t, 'inicio_recolhido', 'Saúde', (a) => TelaInicio(app: a, irParaAjustes: () {}), altura: 3600);
-    expect(find.textContaining('das calorias'), findsNothing);
+    expect(find.textContaining('Meta do dia'), findsNothing);
     await tocarPrato(t);
     await foto(t, 'inicio_macros');
     // Os nomes Proteína e Gordura também aparecem nos dados da balança.
     expect(find.text('Proteína'), findsNWidgets(2));
     expect(find.text('Gordura'), findsNWidgets(2));
-    for (final s in ['85 g', 'Carboidrato', '210 g', '62 g']) {
-      expect(find.text(s), findsOneWidget, reason: s);
-    }
-    // 341,6 + 840 + 560,7 = 1742,3 kcal
-    for (final s in ['20% das calorias', '48% das calorias', '32% das calorias']) {
-      expect(find.text(s), findsOneWidget, reason: s);
-    }
+    // Último peso 84 kg: proteína 168 g. Basal + média das ativas + 200, na dezena.
+    final arm = appDoTeste.arm;
+    final m = appDoTeste.metaDeHoje!;
+    final ativas = [for (var i = 1; i <= 7; i++) 300 + (i * 41) % 300];
+    final kcal = ((arm.ultimaMedicao!.metabolismoKcal! + ativas.reduce((a, b) => a + b) / 7 + 200) / 10).round() * 10;
+    expect(m.kcal, kcal);
+    expect(find.text('Meta do dia: 1.850 de ${milhar(kcal)} kcal'), findsOneWidget);
+    expect(find.text('85 de 168 g'), findsOneWidget);
+    expect(find.text('faltam 83 g'), findsOneWidget);
+    expect(find.text('210 de ${m.carboG.round()} g'), findsOneWidget);
+    expect(find.text('62 de ${m.gorduraG.round()} g'), findsOneWidget);
     expect(find.text('1.850 kcal'), findsOneWidget);
     await tocarPrato(t);
-    expect(find.textContaining('das calorias'), findsNothing);
+    expect(find.textContaining('Meta do dia'), findsNothing);
+  });
+
+  testWidgets('prato: meta batida e meta passada', (t) async {
+    final hoje = dataBrasilia(DateTime.now());
+    // Base fixada no dia: 2800 + 200 = 3000 kcal; 168 / 394,5 / 83,3 g.
+    await render(t, 'inicio_meta_passada', 'Saúde', (a) {
+      a.arm.baseMeta = BaseMeta(data: hoje, gastoMedio: 2800, peso: 84);
+      a.prato = PratoDia(data: hoje, refeicoes: 4, kcal: 3100, proteinaG: 180, carboG: 395, gorduraG: 60);
+      return TelaInicio(app: a, irParaAjustes: () {});
+    }, altura: 3600);
+    await tocarPrato(t);
+    await foto(t, 'inicio_meta_passada');
+    for (final s in ['Meta do dia: 3.100 de 3.000 kcal', '180 de 168 g', '+12 g', '395 de 395 g', 'meta batida', '60 de 83 g', 'faltam 23 g']) {
+      expect(find.text(s), findsOneWidget, reason: s);
+    }
+    final barras = t.widgetList<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).where((b) => b.minHeight == 5);
+    expect(barras.first.value, 1);
+  });
+
+  testWidgets('prato sem peso registrado: só os gramas', (t) async {
+    await render(t, 'inicio_sem_peso', 'Saúde', (a) {
+      for (final m in a.arm.medicoes) {
+        a.arm.removerMedicaoLocal(m.medidoEm);
+      }
+      a.prato = PratoDia(data: dataBrasilia(DateTime.now()), refeicoes: 4, kcal: 3100, proteinaG: 180, carboG: 396, gorduraG: 60);
+      return TelaInicio(app: a, irParaAjustes: () {});
+    }, altura: 3600);
+    await tocarPrato(t);
+    expect(find.textContaining('Meta do dia'), findsNothing);
+    expect(find.text('180 g'), findsOneWidget);
+    expect(find.textContaining('faltam'), findsNothing);
   });
 
   testWidgets('início sem refeição hoje', (t) async {
@@ -182,7 +220,8 @@ void main() {
     expect(find.textContaining('atualizado 20'), findsNothing);
     await tocarPrato(t);
     expect(find.text('Nenhuma refeição registrada hoje'), findsOneWidget);
-    expect(find.textContaining('das calorias'), findsNothing);
+    expect(find.textContaining('Meta do dia: 0 de'), findsOneWidget);
+    expect(find.textContaining('faltam'), findsNothing);
   });
 
   testWidgets('histórico', (t) async {
@@ -222,5 +261,20 @@ void main() {
   testWidgets('ajustes', (t) async {
     await render(t, 'ajustes', 'Ajustes', (a) => TelaAjustes(app: a), altura: 2400);
     expect(find.text('Salvar perfil'), findsOneWidget);
+    Future<void> salvar(String rotulo, String v) async {
+      await t.enterText(find.widgetWithText(TextField, rotulo), v);
+      await t.runAsync(() async {
+        await t.tap(find.text('Salvar metas'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await t.pump();
+    }
+
+    await salvar('Proteína por kg de peso (g)', '1,8');
+    expect(appDoTeste.arm.ajustesMeta.proteinaPorKg, 1.8);
+    await salvar('Calorias extras sobre o gasto médio (kcal)', '-300');
+    expect(appDoTeste.arm.ajustesMeta.kcalExtras, -300);
+    await salvar('Gordura (% das calorias)', '90'); // fora da faixa: não salva
+    expect(appDoTeste.arm.ajustesMeta.gorduraPct, 25);
   });
 }

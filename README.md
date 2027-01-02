@@ -38,9 +38,11 @@ Mi Band ──▶ Mi Fitness ──▶ Health Connect ──▶ App          ▲
 - **Hoje no prato:** card da tela Início, abaixo de "Hoje na pulseira". Busca no Worker (`GET /prato`) as
   calorias das refeições de hoje (as que o conector grava) e a água do dia com a meta. Gasto estimado =
   metabolismo basal da última pesagem + calorias ativas da pulseira de hoje; saldo = ingerido − gasto (verde no
-  déficit, laranja no superávit). Um toque abre os macros do dia (proteína, carboidrato e gordura: gramas gravados
-  nas refeições e a % das calorias de cada um, com 4/4/9 kcal por grama); outro toque recolhe. Atualiza ao abrir o
-  app e ao puxar a tela para baixo.
+  déficit, laranja no superávit). Um toque abre os macros do dia (proteína, carboidrato e gordura gravados nas
+  refeições) com a meta de cada um; outro toque recolhe. Meta de calorias = gasto médio dos últimos 7 dias completos
+  (basal + ativas; menos de 3 dias válidos: 2800) + 200; proteína = 2 g/kg; gordura = 25% das calorias; carboidrato =
+  o resto. Os três valores são editáveis em Ajustes, e a base (gasto médio e peso) fica fixa no dia depois da primeira
+  sincronização. Atualiza ao abrir o app e ao puxar a tela para baixo.
 
 - **Treinos:** aba Treinos do app. Três grupos: **Costas** (+ bíceps), **Peito** (+ tríceps e ombros) e
   **Inferiores**. Um toque marca, outro desmarca; dá para marcar mais de um grupo no mesmo dia e voltar a dias
