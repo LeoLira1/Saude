@@ -72,7 +72,7 @@ api.get("/atividade", chaveApp, async (c) => {
 	return c.json({ dias: await lerAtividade(db, desde, hojeBRT()) });
 });
 
-/** Card "Hoje no prato": calorias das refeições do dia, horário da última refeição e água (total e meta). */
+/** Card "Hoje no prato": calorias e macros das refeições do dia, horário da última refeição e água (total e meta). */
 api.get("/prato", chaveApp, async (c) => {
 	const data = c.req.query("data") ?? hojeBRT();
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) throw new ErroValidacao("data deve ser AAAA-MM-DD");

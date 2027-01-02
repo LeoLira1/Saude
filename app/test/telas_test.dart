@@ -88,7 +88,7 @@ Future<EstadoApp> _estado(Directory dir) async {
           pesoKg: u.peso, impedancia: u.impedancia, estabilizado: true, removido: true, temImpedancia: true, medidoEm: u.data));
   app.salvaAgora = u.medidoEm;
   app.prato = PratoDia(
-      data: dataBrasilia(DateTime.now()), refeicoes: 3, kcal: 1850, ultimaRefeicao: '${dataBrasilia(DateTime.now())} 20:15:00', aguaMl: 1750, metaAguaMl: 2500);
+      data: dataBrasilia(DateTime.now()), refeicoes: 3, kcal: 1850, proteinaG: 85.4, carboG: 210, gorduraG: 62.3, ultimaRefeicao: '${dataBrasilia(DateTime.now())} 20:15:00', aguaMl: 1750, metaAguaMl: 2500);
   return app;
 }
 
@@ -98,12 +98,23 @@ void main() {
   setUp(() => dir = Directory.systemTemp.createTempSync('telas'));
   tearDown(() => dir.deleteSync(recursive: true));
 
+  final chave = GlobalKey();
+
+  Future<void> foto(WidgetTester t, String nome) async {
+    final pasta = Platform.environment['SCREENSHOTS'];
+    if (pasta == null) return;
+    await t.runAsync(() async {
+      final img = await (chave.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(pixelRatio: 2);
+      final png = await img.toByteData(format: ui.ImageByteFormat.png);
+      File('$pasta/$nome.png').writeAsBytesSync(png!.buffer.asUint8List());
+    });
+  }
+
   Future<void> render(WidgetTester t, String nome, String titulo, Widget Function(EstadoApp) tela, {double altura = 1600}) async {
     t.view.physicalSize = Size(720, altura);
     t.view.devicePixelRatio = 2;
     addTearDown(t.view.reset);
     final app = await t.runAsync(() => _estado(dir));
-    final chave = GlobalKey();
     await t.pumpWidget(RepaintBoundary(
       key: chave,
       child: MaterialApp(
@@ -121,14 +132,15 @@ void main() {
       ),
     ));
     await t.pump(const Duration(milliseconds: 600));
-    final pasta = Platform.environment['SCREENSHOTS'];
-    if (pasta != null) {
-      await t.runAsync(() async {
-        final img = await (chave.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(pixelRatio: 2);
-        final png = await img.toByteData(format: ui.ImageByteFormat.png);
-        File('$pasta/$nome.png').writeAsBytesSync(png!.buffer.asUint8List());
-      });
-    }
+    await foto(t, nome);
+  }
+
+  /// Toca no card e espera a animação (pumpAndSettle não serve: a animação da balança não para).
+  Future<void> tocarPrato(WidgetTester t) async {
+    await t.tap(find.text('Hoje no prato'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
   }
 
   testWidgets('início', (t) async {
@@ -141,6 +153,26 @@ void main() {
     expect(find.text('atualizado 20:15'), findsOneWidget);
   });
 
+  testWidgets('prato: um toque mostra os macros, outro recolhe', (t) async {
+    await render(t, 'inicio_recolhido', 'Saúde', (a) => TelaInicio(app: a, irParaAjustes: () {}), altura: 3600);
+    expect(find.textContaining('das calorias'), findsNothing);
+    await tocarPrato(t);
+    await foto(t, 'inicio_macros');
+    // Os nomes Proteína e Gordura também aparecem nos dados da balança.
+    expect(find.text('Proteína'), findsNWidgets(2));
+    expect(find.text('Gordura'), findsNWidgets(2));
+    for (final s in ['85 g', 'Carboidrato', '210 g', '62 g']) {
+      expect(find.text(s), findsOneWidget, reason: s);
+    }
+    // 341,6 + 840 + 560,7 = 1742,3 kcal
+    for (final s in ['20% das calorias', '48% das calorias', '32% das calorias']) {
+      expect(find.text(s), findsOneWidget, reason: s);
+    }
+    expect(find.text('1.850 kcal'), findsOneWidget);
+    await tocarPrato(t);
+    expect(find.textContaining('das calorias'), findsNothing);
+  });
+
   testWidgets('início sem refeição hoje', (t) async {
     await render(t, 'inicio_sem_refeicao', 'Saúde', (a) {
       a.prato = PratoDia(data: dataBrasilia(DateTime.now()), refeicoes: 0, kcal: 0, aguaMl: 0, metaAguaMl: 2500);
@@ -148,6 +180,9 @@ void main() {
     }, altura: 3000);
     expect(find.text('Nenhuma refeição registrada'), findsOneWidget);
     expect(find.textContaining('atualizado 20'), findsNothing);
+    await tocarPrato(t);
+    expect(find.text('Nenhuma refeição registrada hoje'), findsOneWidget);
+    expect(find.textContaining('das calorias'), findsNothing);
   });
 
   testWidgets('histórico', (t) async {

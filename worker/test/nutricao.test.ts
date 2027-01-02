@@ -105,14 +105,25 @@ test("fluxo no banco: TACO, cadastrar, refeição com valores gravados e total d
 	assert.equal(dia.refeicoes, 2);
 	assert.equal(dia.kcal, Math.round((kcalArroz150 + 120 + 10 + kcalArroz100) * 100) / 100);
 
-	// Card "Hoje no prato" do app: kcal do dia e horário da última refeição.
+	// Card "Hoje no prato" do app: kcal e macros do dia (o molho, sem macros, conta 0) e horário da última refeição.
 	assert.deepEqual(await pratoDoDia(db, "2026-11-22"), {
 		data: "2026-11-22",
 		refeicoes: 2,
 		kcal: dia.kcal,
+		proteina_g: 30.3,
+		carbo_g: 72.55,
+		gordura_g: 2.38,
 		ultima_refeicao: "2026-11-22 20:00:00",
 	});
-	assert.deepEqual(await pratoDoDia(db, "2026-11-21"), { data: "2026-11-21", refeicoes: 0, kcal: 0, ultima_refeicao: null });
+	assert.deepEqual(await pratoDoDia(db, "2026-11-21"), {
+		data: "2026-11-21",
+		refeicoes: 0,
+		kcal: 0,
+		proteina_g: 0,
+		carbo_g: 0,
+		gordura_g: 0,
+		ultima_refeicao: null,
+	});
 
 	// Os valores gravados não mudam se o alimento for editado depois.
 	await (db as never as { execute: (s: string) => Promise<unknown> }).execute("UPDATE alimentos SET kcal = 999 WHERE nome = 'Whey protein baunilha'");

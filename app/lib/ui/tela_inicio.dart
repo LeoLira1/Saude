@@ -491,12 +491,27 @@ class _CartaoPulseira extends StatelessWidget {
 
 const _semRefeicao = 'Nenhuma refeição registrada';
 
-class _CartaoPrato extends StatelessWidget {
+/// Um toque abre os macros do dia; outro recolhe.
+class _CartaoPrato extends StatefulWidget {
   const _CartaoPrato({required this.app});
   final EstadoApp app;
 
   @override
+  State<_CartaoPrato> createState() => _CartaoPratoState();
+}
+
+class _CartaoPratoState extends State<_CartaoPrato> with AutomaticKeepAliveClientMixin {
+  static const _duracao = Duration(milliseconds: 250);
+  bool _aberto = false;
+
+  /// Continua aberto quando a rolagem tira o card da tela.
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
   Widget build(BuildContext context) {
+    super.build(context);
+    final app = widget.app;
     final p = app.pratoDeHoje;
     final comeu = p != null && p.temRefeicao;
     final ativas = app.atividadeDe(DateTime.now())?.calorias;
@@ -521,49 +536,123 @@ class _CartaoPrato extends StatelessWidget {
     ];
     final ult = p?.ultimaRefeicao;
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            const Text('Hoje no prato', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-            const Spacer(),
-            if (app.carregandoPrato)
-              const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-            else if (ult != null && ult.length >= 16)
-              Text('atualizado ${ult.substring(11, 16)}', style: const TextStyle(color: Cores.suave, fontSize: 12)),
-          ]),
-          const SizedBox(height: 12),
-          for (final (ic, rot, val, cor, corValor) in itens)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(children: [
-                Icon(ic, color: cor, size: 22),
-                const SizedBox(width: 12),
-                // Sem refeição hoje: a mensagem ocupa a linha toda no lugar de "Calorias ingeridas … 0".
-                if (rot == _semRefeicao)
-                  const Expanded(child: Text(_semRefeicao, style: TextStyle(color: Cores.suave)))
-                else ...[
-                  Text(rot, style: const TextStyle(color: Cores.suave)),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      val,
-                      textAlign: TextAlign.right,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: corValor),
-                    ),
-                  ),
-                ],
+      clipBehavior: Clip.antiAlias,
+      child: Semantics(
+        button: true,
+        expanded: _aberto,
+        child: InkWell(
+          onTap: () => setState(() => _aberto = !_aberto),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                const Text('Hoje no prato', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                const Spacer(),
+                if (app.carregandoPrato)
+                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                else if (ult != null && ult.length >= 16)
+                  Text('atualizado ${ult.substring(11, 16)}', style: const TextStyle(color: Cores.suave, fontSize: 12)),
+                const SizedBox(width: 6),
+                AnimatedRotation(
+                  turns: _aberto ? 0.5 : 0,
+                  duration: _duracao,
+                  curve: Curves.easeInOut,
+                  child: const Icon(Icons.expand_more, color: Cores.suave, size: 20),
+                ),
               ]),
-            ),
-          if (comeu && gasto != null && gasto > 0)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: _BarraPrato(ingerido: p.kcal, gasto: gasto),
-            ),
-        ]),
+              const SizedBox(height: 12),
+              for (final (ic, rot, val, cor, corValor) in itens)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: [
+                    Icon(ic, color: cor, size: 22),
+                    const SizedBox(width: 12),
+                    // Sem refeição hoje: a mensagem ocupa a linha toda no lugar de "Calorias ingeridas … 0".
+                    if (rot == _semRefeicao)
+                      const Expanded(child: Text(_semRefeicao, style: TextStyle(color: Cores.suave)))
+                    else ...[
+                      Text(rot, style: const TextStyle(color: Cores.suave)),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          val,
+                          textAlign: TextAlign.right,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: corValor),
+                        ),
+                      ),
+                    ],
+                  ]),
+                ),
+              if (comeu && gasto != null && gasto > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: _BarraPrato(ingerido: p.kcal, gasto: gasto),
+                ),
+              AnimatedSwitcher(
+                duration: _duracao,
+                switchInCurve: Curves.easeInOut,
+                switchOutCurve: Curves.easeInOut,
+                transitionBuilder: (filho, a) => SizeTransition(sizeFactor: a, child: FadeTransition(opacity: a, child: filho)),
+                child: _aberto ? _MacrosPrato(prato: p) : const SizedBox(width: double.infinity),
+              ),
+            ]),
+          ),
+        ),
       ),
     );
+  }
+}
+
+/// Proteína, carboidrato e gordura do dia: gramas e a % das calorias que vem de cada um.
+class _MacrosPrato extends StatelessWidget {
+  const _MacrosPrato({required this.prato});
+
+  /// null: ainda não carregou (ou sem conexão).
+  final PratoDia? prato;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = prato;
+    if (p == null || !p.temRefeicao) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: SizedBox(
+          width: double.infinity,
+          child: Text(
+            p == null ? 'Sem dados de hoje. Puxe a tela para atualizar.' : 'Nenhuma refeição registrada hoje',
+            style: const TextStyle(color: Cores.suave),
+          ),
+        ),
+      );
+    }
+    final pct = p.pctMacros;
+    final macros = [
+      ('Proteína', p.proteinaG, pct.proteina, Cores.rosa),
+      ('Carboidrato', p.carboG, pct.carbo, Cores.ambar),
+      ('Gordura', p.gorduraG, pct.gordura, Cores.violeta),
+    ];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const SizedBox(height: 14),
+      const Divider(height: 1, color: Cores.borda),
+      for (final (nome, gramas, parte, cor) in macros)
+        Padding(
+          padding: const EdgeInsets.only(top: 14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(child: Text(nome, style: const TextStyle(color: Cores.suave))),
+              Text('${milhar(gramas)} g', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+            ]),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(value: parte / 100, minHeight: 5, color: cor, backgroundColor: Cores.cartao2),
+            ),
+            const SizedBox(height: 4),
+            Text('$parte% das calorias', style: TextStyle(color: cor, fontSize: 11)),
+          ]),
+        ),
+    ]);
   }
 }
 
