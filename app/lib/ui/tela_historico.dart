@@ -108,8 +108,18 @@ class _TelaHistoricoState extends State<TelaHistorico> {
     return 10 * p;
   }
 
-  FlTitlesData _titulos(DateTime origem, double minX, double maxX, double minY, double maxY, {bool barras = false}) {
-    final passo = math.max(1.0, ((maxX - minX) / 4).ceilToDouble());
+  /// Espaço mínimo (px) entre o centro de dois rótulos de data ("dd/mm").
+  static const _espacoRotulo = 54.0;
+
+  /// Largura reservada para os rótulos do eixo Y.
+  static const _reservaY = 40.0;
+
+  /// Quantos dias (ou barras) entre rótulos para manter [_espacoRotulo] px entre eles.
+  static int passoRotulos(double pxPorDia) => pxPorDia <= 0 ? 1 : math.max(1, (_espacoRotulo / pxPorDia - 1e-9).ceil());
+
+  /// Rótulos do eixo X: no máximo um por dia, com espaçamento mínimo.
+  /// [mostrar] decide se o valor `v` recebe rótulo.
+  FlTitlesData _titulos(DateTime origem, double minY, double maxY, {required double intervaloX, required bool Function(double v) mostrar}) {
     final passoY = _passoY(maxY - minY);
     final casas = passoY >= 1 ? 0 : 1;
     return FlTitlesData(
@@ -118,7 +128,7 @@ class _TelaHistoricoState extends State<TelaHistorico> {
       leftTitles: AxisTitles(
         sideTitles: SideTitles(
           showTitles: true,
-          reservedSize: 40,
+          reservedSize: _reservaY,
           interval: passoY,
           minIncluded: false,
           maxIncluded: false,
@@ -133,12 +143,16 @@ class _TelaHistoricoState extends State<TelaHistorico> {
         sideTitles: SideTitles(
           showTitles: true,
           reservedSize: 24,
-          interval: passo,
+          interval: intervaloX,
+          // Sem os rótulos extras que o fl_chart põe nas pontas (min/max): eram
+          // eles que repetiam o último dia (ex.: 29/11 duas vezes, sobreposto).
+          minIncluded: false,
+          maxIncluded: false,
           getTitlesWidget: (v, meta) {
-            // Nas barras o fl_chart chama para cada barra: mostra só a cada "passo" dias.
-            if (barras && ((v - minX) % passo).abs() > 0.01) return const SizedBox.shrink();
+            if (!mostrar(v)) return const SizedBox.shrink();
             return SideTitleWidget(
               meta: meta,
+              fitInside: SideTitleFitInsideData.fromTitleMeta(meta, distanceFromEdge: 0),
               child: Text(_rotuloData(origem, v), style: const TextStyle(color: Cores.suave, fontSize: 10)),
             );
           },
@@ -160,75 +174,94 @@ class _TelaHistoricoState extends State<TelaHistorico> {
     final folga = math.max(0.5, (maxY - minY) * 0.15);
     minY -= folga;
     maxY += folga;
-    final minX = pts.first.x;
-    final maxX = math.max(pts.last.x, minX + 1);
-    return LineChart(LineChartData(
-      minX: minX,
-      maxX: maxX,
-      minY: minY,
-      maxY: maxY,
-      gridData: _grade,
-      borderData: FlBorderData(show: false),
-      titlesData: _titulos(origem, minX, maxX, minY, maxY),
-      lineTouchData: LineTouchData(
-        touchTooltipData: LineTouchTooltipData(
-          getTooltipColor: (_) => Cores.cartao2,
-          getTooltipItems: (s) => s
-              .map((e) => LineTooltipItem('${num1(e.y)}\n${_rotuloData(origem, e.x)}', TextStyle(color: cor, fontWeight: FontWeight.w600)))
-              .toList(),
-        ),
-      ),
-      lineBarsData: [
-        LineChartBarData(
-          spots: pts,
-          isCurved: true,
-          preventCurveOverShooting: true,
-          color: cor,
-          barWidth: 2.5,
-          dotData: FlDotData(show: pts.length <= 31),
-          belowBarData: BarAreaData(
-            show: true,
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [cor.withValues(alpha: 0.28), cor.withValues(alpha: 0.0)],
-            ),
+    // Rótulos nos dias inteiros (meia-noite). As pontas do eixo ficam fora dos
+    // inteiros, então nenhum rótulo cai exatamente na borda.
+    final primeiroDia = pts.first.x.floor();
+    final ultimoDia = pts.last.x.floor();
+    final minX = primeiroDia - 0.2;
+    final maxX = math.max(pts.last.x + 0.1, ultimoDia + 0.2);
+    return LayoutBuilder(builder: (context, c) {
+      final passo = passoRotulos((c.maxWidth - _reservaY) / (maxX - minX));
+      return LineChart(LineChartData(
+        minX: minX,
+        maxX: maxX,
+        minY: minY,
+        maxY: maxY,
+        // Grade de rótulos alinhada ao último dia: o mais recente sempre aparece.
+        baselineX: ultimoDia.toDouble(),
+        gridData: _grade,
+        borderData: FlBorderData(show: false),
+        titlesData: _titulos(origem, minY, maxY, intervaloX: passo.toDouble(), mostrar: (v) {
+          final d = v.round();
+          return (v - d).abs() < 0.01 && d >= primeiroDia && d <= ultimoDia && (ultimoDia - d) % passo == 0;
+        }),
+        lineTouchData: LineTouchData(
+          touchTooltipData: LineTouchTooltipData(
+            getTooltipColor: (_) => Cores.cartao2,
+            getTooltipItems: (s) => s
+                .map((e) => LineTooltipItem('${num1(e.y)}\n${_rotuloData(origem, e.x)}', TextStyle(color: cor, fontWeight: FontWeight.w600)))
+                .toList(),
           ),
         ),
-      ],
-    ));
+        lineBarsData: [
+          LineChartBarData(
+            spots: pts,
+            isCurved: true,
+            preventCurveOverShooting: true,
+            color: cor,
+            barWidth: 2.5,
+            dotData: FlDotData(show: pts.length <= 31),
+            belowBarData: BarAreaData(
+              show: true,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [cor.withValues(alpha: 0.28), cor.withValues(alpha: 0.0)],
+              ),
+            ),
+          ),
+        ],
+      ));
+    });
   }
 
   Widget _barras(List<(double, double)> pts, Color cor, DateTime origem, {double? linhaMeta}) {
     if (pts.isEmpty) return _vazio();
     final maxY = math.max(pts.map((p) => p.$2).reduce(math.max) * 1.15, linhaMeta ?? 0);
-    final minX = pts.first.$1;
-    final maxX = math.max(pts.last.$1, minX + 1);
     final largura = (260 / math.max(pts.length, 1)).clamp(2.0, 14.0);
-    return BarChart(BarChartData(
-      maxY: maxY,
-      gridData: _grade,
-      borderData: FlBorderData(show: false),
-      titlesData: _titulos(origem, minX, maxX, 0, maxY, barras: true),
-      extraLinesData: linhaMeta == null
-          ? null
-          : ExtraLinesData(horizontalLines: [HorizontalLine(y: linhaMeta, color: cor.withValues(alpha: 0.5), dashArray: [4, 4])]),
-      barTouchData: BarTouchData(
-        touchTooltipData: BarTouchTooltipData(
-          getTooltipColor: (_) => Cores.cartao2,
-          getTooltipItem: (g, _, rod, _) => BarTooltipItem(
-            '${linhaMeta != null ? horasMin(rod.toY * 60) : milhar(rod.toY)}\n${_rotuloData(origem, g.x.toDouble())}',
-            TextStyle(color: cor, fontWeight: FontWeight.w600),
+    // As barras ficam igualmente espaçadas (uma por dia com dado), então o
+    // passo é contado em barras, a partir da mais recente.
+    final indice = {for (var i = 0; i < pts.length; i++) pts[i].$1.round(): i};
+    return LayoutBuilder(builder: (context, c) {
+      final passo = passoRotulos((c.maxWidth - _reservaY) / pts.length);
+      return BarChart(BarChartData(
+        maxY: maxY,
+        gridData: _grade,
+        borderData: FlBorderData(show: false),
+        titlesData: _titulos(origem, 0, maxY, intervaloX: 1, mostrar: (v) {
+          final i = indice[v.round()];
+          return i != null && (pts.length - 1 - i) % passo == 0;
+        }),
+        extraLinesData: linhaMeta == null
+            ? null
+            : ExtraLinesData(horizontalLines: [HorizontalLine(y: linhaMeta, color: cor.withValues(alpha: 0.5), dashArray: [4, 4])]),
+        barTouchData: BarTouchData(
+          touchTooltipData: BarTouchTooltipData(
+            getTooltipColor: (_) => Cores.cartao2,
+            getTooltipItem: (g, _, rod, _) => BarTooltipItem(
+              '${linhaMeta != null ? horasMin(rod.toY * 60) : milhar(rod.toY)}\n${_rotuloData(origem, g.x.toDouble())}',
+              TextStyle(color: cor, fontWeight: FontWeight.w600),
+            ),
           ),
         ),
-      ),
-      barGroups: [
-        for (final p in pts)
-          BarChartGroupData(x: p.$1.round(), barRods: [
-            BarChartRodData(toY: p.$2, color: cor, width: largura, borderRadius: BorderRadius.circular(3)),
-          ]),
-      ],
-    ));
+        barGroups: [
+          for (final p in pts)
+            BarChartGroupData(x: p.$1.round(), barRods: [
+              BarChartRodData(toY: p.$2, color: cor, width: largura, borderRadius: BorderRadius.circular(3)),
+            ]),
+        ],
+      ));
+    });
   }
 }
 

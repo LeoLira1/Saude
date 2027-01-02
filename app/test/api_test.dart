@@ -36,17 +36,33 @@ void main() {
     final api = ApiSaude('https://x.dev', 'k', cliente: MockClient((r) async {
       pedido = r;
       return http.Response(
-          '{"data":"2026-11-23","refeicoes":2,"kcal":1234.5,"ultima_refeicao":"2026-11-23 13:05:00","agua_ml":900,"meta_agua_ml":2500}', 200);
+          '{"data":"2026-11-23","refeicoes":2,"kcal":1234.5,"proteina_g":85.4,"carbo_g":120,"gordura_g":null,"ultima_refeicao":"2026-11-23 13:05:00","agua_ml":900,"meta_agua_ml":2500}', 200);
     }));
     final p = await api.baixarPrato('2026-11-23');
     expect(pedido.url.toString(), 'https://x.dev/prato?data=2026-11-23');
     expect(p.temRefeicao, isTrue);
     expect(p.kcal, 1234.5);
+    expect([p.proteinaG, p.carboG, p.gorduraG], [85.4, 120, 0]);
     expect(p.ultimaRefeicao, '2026-11-23 13:05:00');
     expect(p.metaAguaMl, 2500);
     final vazio = PratoDia.fromJson({'data': '2026-11-23', 'refeicoes': 0, 'kcal': 0, 'ultima_refeicao': null, 'agua_ml': 0, 'meta_agua_ml': null});
     expect(vazio.temRefeicao, isFalse);
     expect(vazio.metaAguaMl, isNull);
+    expect(vazio.pctMacros, (proteina: 0, carbo: 0, gordura: 0));
+  });
+
+  test('% das calorias por macro (4/4/9) sempre soma 100', () {
+    PratoDia prato(double p, double c, double g) =>
+        PratoDia(data: '2026-11-23', refeicoes: 1, kcal: 0, proteinaG: p, carboG: c, gorduraG: g);
+    // 360 + 720 + 720 = 1800 kcal
+    expect(prato(90, 180, 80).pctMacros, (proteina: 20, carbo: 40, gordura: 40));
+    expect(prato(50, 0, 0).pctMacros, (proteina: 100, carbo: 0, gordura: 0));
+    // Três partes iguais: 33,3 cada, que arredondadas dariam 99.
+    expect(prato(9, 9, 4).pctMacros, (proteina: 34, carbo: 33, gordura: 33));
+    for (var i = 1; i < 200; i++) {
+      final m = prato(i * 1.3, i * 7.7 % 50, i * 3.1 % 20).pctMacros;
+      expect(m.proteina + m.carbo + m.gordura, 100);
+    }
   });
 
   test('gasto estimado = basal + ativas', () {

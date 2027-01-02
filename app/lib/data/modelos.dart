@@ -193,11 +193,24 @@ class AtividadeDia {
 
 /// Refeições e água de um dia, vindas do Worker (GET /prato). As refeições são as que o conector Saúde grava.
 class PratoDia {
-  const PratoDia({required this.data, required this.refeicoes, required this.kcal, this.ultimaRefeicao, this.aguaMl = 0, this.metaAguaMl});
+  const PratoDia({
+    required this.data,
+    required this.refeicoes,
+    required this.kcal,
+    this.proteinaG = 0,
+    this.carboG = 0,
+    this.gorduraG = 0,
+    this.ultimaRefeicao,
+    this.aguaMl = 0,
+    this.metaAguaMl,
+  });
 
   final String data; // AAAA-MM-DD
   final int refeicoes;
   final double kcal;
+  final double proteinaG;
+  final double carboG;
+  final double gorduraG;
 
   /// "AAAA-MM-DD HH:MM:SS" da última refeição do dia (null se não houve).
   final String? ultimaRefeicao;
@@ -206,14 +219,38 @@ class PratoDia {
 
   bool get temRefeicao => refeicoes > 0;
 
+  /// % das calorias que vem de cada macro, em inteiros que somam 100.
+  ({int proteina, int carbo, int gordura}) get pctMacros {
+    final p = percentuaisInteiros([proteinaG * 4, carboG * 4, gorduraG * 9]);
+    return (proteina: p[0], carbo: p[1], gordura: p[2]);
+  }
+
   factory PratoDia.fromJson(Map<String, dynamic> j) => PratoDia(
         data: '${j['data']}',
         refeicoes: (j['refeicoes'] as num?)?.round() ?? 0,
         kcal: (j['kcal'] as num?)?.toDouble() ?? 0,
+        proteinaG: (j['proteina_g'] as num?)?.toDouble() ?? 0,
+        carboG: (j['carbo_g'] as num?)?.toDouble() ?? 0,
+        gorduraG: (j['gordura_g'] as num?)?.toDouble() ?? 0,
         ultimaRefeicao: j['ultima_refeicao'] as String?,
         aguaMl: (j['agua_ml'] as num?)?.round() ?? 0,
         metaAguaMl: (j['meta_agua_ml'] as num?)?.round(),
       );
+}
+
+/// Parte de cada valor no total, em % inteira. Arredondar um a um pode dar 99 ou 101; aqui os pontos
+/// que faltam vão para as maiores sobras, e a soma é sempre 100. Total zero: tudo 0.
+List<int> percentuaisInteiros(List<double> valores) {
+  final total = valores.fold<double>(0, (s, v) => s + v);
+  if (total <= 0) return List.filled(valores.length, 0);
+  final exatos = [for (final v in valores) v / total * 100];
+  final r = [for (final e in exatos) e.floor()];
+  final porSobra = List.generate(valores.length, (i) => i)..sort((a, b) => (exatos[b] - r[b]).compareTo(exatos[a] - r[a]));
+  final faltam = 100 - r.fold<int>(0, (s, v) => s + v);
+  for (final i in porSobra.take(faltam)) {
+    r[i]++;
+  }
+  return r;
 }
 
 /// Gasto estimado do dia = metabolismo basal (última pesagem) + calorias ativas da pulseira.

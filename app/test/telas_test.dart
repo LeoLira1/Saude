@@ -88,7 +88,7 @@ Future<EstadoApp> _estado(Directory dir) async {
           pesoKg: u.peso, impedancia: u.impedancia, estabilizado: true, removido: true, temImpedancia: true, medidoEm: u.data));
   app.salvaAgora = u.medidoEm;
   app.prato = PratoDia(
-      data: dataBrasilia(DateTime.now()), refeicoes: 3, kcal: 1850, ultimaRefeicao: '${dataBrasilia(DateTime.now())} 20:15:00', aguaMl: 1750, metaAguaMl: 2500);
+      data: dataBrasilia(DateTime.now()), refeicoes: 3, kcal: 1850, proteinaG: 85.4, carboG: 210, gorduraG: 62.3, ultimaRefeicao: '${dataBrasilia(DateTime.now())} 20:15:00', aguaMl: 1750, metaAguaMl: 2500);
   return app;
 }
 
@@ -98,12 +98,23 @@ void main() {
   setUp(() => dir = Directory.systemTemp.createTempSync('telas'));
   tearDown(() => dir.deleteSync(recursive: true));
 
+  final chave = GlobalKey();
+
+  Future<void> foto(WidgetTester t, String nome) async {
+    final pasta = Platform.environment['SCREENSHOTS'];
+    if (pasta == null) return;
+    await t.runAsync(() async {
+      final img = await (chave.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(pixelRatio: 2);
+      final png = await img.toByteData(format: ui.ImageByteFormat.png);
+      File('$pasta/$nome.png').writeAsBytesSync(png!.buffer.asUint8List());
+    });
+  }
+
   Future<void> render(WidgetTester t, String nome, String titulo, Widget Function(EstadoApp) tela, {double altura = 1600}) async {
     t.view.physicalSize = Size(720, altura);
     t.view.devicePixelRatio = 2;
     addTearDown(t.view.reset);
     final app = await t.runAsync(() => _estado(dir));
-    final chave = GlobalKey();
     await t.pumpWidget(RepaintBoundary(
       key: chave,
       child: MaterialApp(
@@ -121,14 +132,15 @@ void main() {
       ),
     ));
     await t.pump(const Duration(milliseconds: 600));
-    final pasta = Platform.environment['SCREENSHOTS'];
-    if (pasta != null) {
-      await t.runAsync(() async {
-        final img = await (chave.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(pixelRatio: 2);
-        final png = await img.toByteData(format: ui.ImageByteFormat.png);
-        File('$pasta/$nome.png').writeAsBytesSync(png!.buffer.asUint8List());
-      });
-    }
+    await foto(t, nome);
+  }
+
+  /// Toca no card e espera a animação (pumpAndSettle não serve: a animação da balança não para).
+  Future<void> tocarPrato(WidgetTester t) async {
+    await t.tap(find.text('Hoje no prato'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
   }
 
   testWidgets('início', (t) async {
@@ -141,6 +153,26 @@ void main() {
     expect(find.text('atualizado 20:15'), findsOneWidget);
   });
 
+  testWidgets('prato: um toque mostra os macros, outro recolhe', (t) async {
+    await render(t, 'inicio_recolhido', 'Saúde', (a) => TelaInicio(app: a, irParaAjustes: () {}), altura: 3600);
+    expect(find.textContaining('das calorias'), findsNothing);
+    await tocarPrato(t);
+    await foto(t, 'inicio_macros');
+    // Os nomes Proteína e Gordura também aparecem nos dados da balança.
+    expect(find.text('Proteína'), findsNWidgets(2));
+    expect(find.text('Gordura'), findsNWidgets(2));
+    for (final s in ['85 g', 'Carboidrato', '210 g', '62 g']) {
+      expect(find.text(s), findsOneWidget, reason: s);
+    }
+    // 341,6 + 840 + 560,7 = 1742,3 kcal
+    for (final s in ['20% das calorias', '48% das calorias', '32% das calorias']) {
+      expect(find.text(s), findsOneWidget, reason: s);
+    }
+    expect(find.text('1.850 kcal'), findsOneWidget);
+    await tocarPrato(t);
+    expect(find.textContaining('das calorias'), findsNothing);
+  });
+
   testWidgets('início sem refeição hoje', (t) async {
     await render(t, 'inicio_sem_refeicao', 'Saúde', (a) {
       a.prato = PratoDia(data: dataBrasilia(DateTime.now()), refeicoes: 0, kcal: 0, aguaMl: 0, metaAguaMl: 2500);
@@ -148,11 +180,43 @@ void main() {
     }, altura: 3000);
     expect(find.text('Nenhuma refeição registrada'), findsOneWidget);
     expect(find.textContaining('atualizado 20'), findsNothing);
+    await tocarPrato(t);
+    expect(find.text('Nenhuma refeição registrada hoje'), findsOneWidget);
+    expect(find.textContaining('das calorias'), findsNothing);
   });
 
   testWidgets('histórico', (t) async {
     await render(t, 'historico', 'Histórico', (a) => TelaHistorico(app: a), altura: 2400);
     expect(find.text('Peso'), findsOneWidget);
+  });
+
+  testWidgets('histórico: rótulos de data sem repetir nem colidir em todos os períodos', (t) async {
+    await render(t, 'historico_rotulos', 'Histórico', (a) {
+      // Medições antigas (2x por semana, ~2 anos) para "1 ano" e "Tudo" terem eixo longo.
+      final hoje = DateTime.now();
+      for (var i = 50; i < 730; i += 3) {
+        final d = DateTime(hoje.year, hoje.month, hoje.day, 21, 40).subtract(Duration(days: i));
+        a.arm.adicionarMedicao(Medicao(medidoEm: formatarDataHora(d), peso: 86 - i * 0.002, gorduraPct: 22 + (i % 7) * 0.1));
+      }
+      return TelaHistorico(app: a);
+    }, altura: 2400);
+    final dataRe = RegExp(r'^\d{2}/\d{2}$');
+    for (final periodo in ['7d', '30d', '90d', '1 ano', 'Tudo']) {
+      await t.tap(find.text(periodo));
+      await t.pump(const Duration(milliseconds: 600));
+      for (final titulo in ['Peso', 'Gordura', 'Passos', 'Sono']) {
+        final cartao = find.ancestor(of: find.text(titulo), matching: find.byType(Card));
+        final rotulos = find.descendant(of: cartao, matching: find.byWidgetPredicate((w) => w is Text && dataRe.hasMatch(w.data ?? '')));
+        final textos = [for (final e in rotulos.evaluate()) (e.widget as Text).data!];
+        expect(textos, isNotEmpty, reason: '$periodo/$titulo sem rótulo de data');
+        expect(textos.toSet().length, textos.length, reason: '$periodo/$titulo repetiu data: $textos');
+        final caixas = [for (final e in rotulos.evaluate()) t.getRect(find.byElementPredicate((x) => x == e))]
+          ..sort((a, b) => a.left.compareTo(b.left));
+        for (var i = 1; i < caixas.length; i++) {
+          expect(caixas[i].left - caixas[i - 1].right, greaterThanOrEqualTo(6), reason: '$periodo/$titulo rótulos colidindo: $textos');
+        }
+      }
+    }
   });
 
   testWidgets('ajustes', (t) async {
